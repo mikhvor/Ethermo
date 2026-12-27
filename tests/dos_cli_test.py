@@ -402,6 +402,34 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
             frame_path.write_bytes(frame(["<Noion>", head, tail]).encode(encoding))
             p = invoke(frame_path)
             assert p.returncode==2 and b".INP" in p.stderr and b"76" in p.stderr, (head, p.stderr)
+        # No digit need remain visible. HeAr and He2Ar can have the same
+        # printed frame, including a blank intervening source row.
+        for gap in ([], [""]):
+            first_row = "P=.1,T=2500,(100%He"
+            for hidden, ratio in ((" ",1), ("2",2), ("3",3)):
+                raw = ["<Noion>", first_row.ljust(75)+hidden, *gap, "Ar);"]
+                path.write_bytes("\r\n".join(raw).encode(encoding))
+                moles=parsed(invoke(path),0)["input"]["element_moles"]
+                assert math.isclose(moles["He"]/moles["Ar"],ratio)
+            frame_path.write_bytes(frame(["<Noion>",first_row,*gap,"Ar);"]).encode(encoding))
+            for mode in ((), ("--dos-report-input",)):
+                p=invoke(frame_path,*mode)
+                assert p.returncode==2 and b".INP" in p.stderr and b"76" in p.stderr
+        for head,tail in (("P=.1,T=2500,(100%He",");"),
+                          ("P=.1,T=2500,(100%H","e2Ar);"),
+                          ("P=.1,T=2500,(100%C","o2);"),
+                          ("P=.1,T=2500,(100%He","[500]);"),
+                          ("P=.1,T=2500,(100%Xe),DEL=Xe",";"),
+                          ("P=.1,T=2500,(100%H2),FIX=H","-.1;"),
+                          ("P=.1,T=2500,FUEL=(C1H","),OX=(O2),ALPHA=1;"),
+                          ("P=.1,T=1200,[Ar]=1,[Na]=1,MX1=K*Na",";")):
+            frame_path.write_bytes(frame(["<Noion>",head,tail]).encode(encoding))
+            p=invoke(frame_path)
+            assert p.returncode==2 and b".INP" in p.stderr and b"76" in p.stderr,(head,p.stderr)
+        # A2r and H2e are not formulas. A newline within these symbols is safe.
+        for left,right in (("A","r"),("H","e"),("CaT","i")):
+            frame_path.write_bytes(frame(["<Noion>P=.1,T=2500,(100%"+left,right+");"]).encode(encoding))
+            assert parsed(invoke(frame_path),0)["input"]["components"][0]["formula"]==left+right
         # A new parameter after a comma does not extend the ALPHA list.
         safe = frame(["<Noion>FUEL=(H2),OX=(O2),ALPHA=.5,", "P=.1,T=2000,2500;"])
         frame_path.write_bytes(safe.encode(encoding))
@@ -423,11 +451,84 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
             points=parsed(invoke(frame_path,*mode),0)["points"]
             assert [pt["result"]["temperature_K"] for pt in points]==[1200,500]
             assert points[1]["result"]["properties"]["enthalpy_J"]!=469265
+        for pressure,code in ((".1",0),(".2",2)):
+            body=(first+second).replace("P=0.1","P=\x00"+pressure)
+            frame_path.write_bytes(frame(rows,body).encode(encoding))
+            p=invoke(frame_path)
+            assert p.returncode==code and (not code or b".INP" in p.stderr)
+        # A blank echoed line between comma and value cannot confirm 500 K.
+        blank = [*rows[:2], "", rows[2]]
+        frame_path.write_bytes(frame(blank,first+second).encode(encoding))
+        assert len(parsed(invoke(frame_path),0)["points"])==2
+        for tail in ("", first+state(1500)):
+            frame_path.write_bytes(frame(blank,tail).encode(encoding))
+            for mode in ((), ("--dos-report-input",)):
+                p=invoke(frame_path,*mode)
+                assert p.returncode==2 and b".INP" in p.stderr and b"76" in p.stderr
         for tail in ("", first, second, first+state(1500), second+first, first+second+second,
-                     state(1200,"0.2")+second, first+second.split("MM=")[0]):
+                     state(1200,"0.2")+second, first+second.split("MM=")[0],
+                     first+second.split("Пл=")[0], first+second.replace("Bm=0","Bm= "),
+                     first+second.replace("M=25.0325","M=       "),
+                     first+second.replace("Mu=0.0000587","Mu=         "),
+                     first+second.replace("R.г=208.137","R.г=       ")):
             frame_path.write_bytes(frame(rows,tail).encode(encoding))
             p=invoke(frame_path)
             assert p.returncode==2 and not p.stdout and b".INP" in p.stderr and b"76" in p.stderr
+        # MX and nozzle reports have their own final row of properties.
+        z="      Z=0           Пл=0           Bm=0        "
+        mx=["<Noion>", "V=1,T=1300,", "1500,(40%K),(60%Na),MX1=K*Na,K*K;"]
+        mx_table=(state(1300)+state(1500)).replace(z,"      Z=0           Z1=0           Z2=0        ")
+        nozzle=["<Noion>", "P=.2,T=2000,", "2100,PA=KP,(100%Ar);"]
+        nozzle_table="".join(state(t,"0.2")+state(t*.75)
+                             .replace("- СИ","- СИ       (кp.ceчeниe)")
+                             .replace(z,z+"    n=1.66666      W=721.342  ") for t in (2000,2100))
+        for grid_rows,table,last in ((mx,mx_table,"Z2=0"),(nozzle,nozzle_table,"W=721.342")):
+            frame_path.write_bytes(frame(grid_rows,table).encode(encoding))
+            assert len(parsed(invoke(frame_path),0)["points"])==2
+            frame_path.write_bytes(frame(grid_rows,table.rsplit(last,1)[0]).encode(encoding))
+            p=invoke(frame_path)
+            assert p.returncode==2 and b".INP" in p.stderr and b"76" in p.stderr
+        chamber1=state(2000,"0.2")
+        chamber2=state(2100,"0.2")
+        section=nozzle_table.split(chamber2)[1]
+        exit_section=section.replace("(кp.ceчeниe)","(выx.ceчeниe)")
+        for bad in (chamber1+chamber2, nozzle_table[:-len(section)], section+nozzle_table,
+                    chamber1+chamber2+section*2, nozzle_table+section):
+            frame_path.write_bytes(frame(nozzle,bad).encode(encoding))
+            p=invoke(frame_path)
+            assert p.returncode==2 and b".INP" in p.stderr and b"76" in p.stderr
+        for request in ("PA=KP,.1","FOTH=2","FOTH=1,2","DOTH=KP,1.5"):
+            ratio_rows=[s.replace("PA=KP",request) for s in nozzle]
+            full=nozzle_table.replace(chamber2,exit_section+chamber2)+exit_section
+            frame_path.write_bytes(frame(ratio_rows,full).encode(encoding))
+            assert len(parsed(invoke(frame_path),0)["points"])==2
+            frame_path.write_bytes(frame(ratio_rows,nozzle_table).encode(encoding))
+            p=invoke(frame_path)
+            assert p.returncode==2 and b".INP" in p.stderr and b"76" in p.stderr
+        # Old and current ASTRA headings. The report's rounded conversions
+        # through physical atmospheres must not affect the recalculated input.
+        heading="Характеристики равновесия"
+        legacy="Xapaктepиcтики paвновесия"
+        for grid_rows,table in ((mx,mx_table),(nozzle,nozzle_table)):
+            frame_path.write_bytes(frame(grid_rows,table.replace(heading,legacy)).encode(encoding))
+            assert len(parsed(invoke(frame_path),0)["points"])==2
+        te_rows=["<Noion<InSI<PrTE>",*nozzle[1:]]
+        te_table=(nozzle_table.replace("P=0.2    ","P=2.03944")
+                  .replace("СИ       (","техн     (").replace("СИ","техн"))
+        frame_path.write_bytes(frame(te_rows,te_table).encode(encoding))
+        assert len(parsed(invoke(frame_path),0)["points"])==2
+        for bad in (te_table.replace("техн     (","СИ       ("),
+                    te_table.replace("техн     (","техн    ("),
+                    te_table.replace("2.03944","2.03945")):
+            frame_path.write_bytes(frame(te_rows,bad).encode(encoding))
+            p=invoke(frame_path)
+            assert p.returncode==2 and b".INP" in p.stderr and b"76" in p.stderr
+        for output,units,p_text in (("PrSI","СИ","0.0490331"),("PrTE","техн","0.500001")):
+            te_rows=[f"<Noion<InTE<{output}>","P=.5,T=2000,","2100,(100%Ar);"]
+            te_table="".join(state(t,p_text,units=units) for t in (2000,2100))
+            frame_path.write_bytes(frame(te_rows,te_table.replace(heading,legacy)).encode(encoding))
+            points=parsed(invoke(frame_path),0)["points"]
+            assert len(points)==2 and all(abs(pt["result"]["pressure_Pa"]-49033.25)<1e-8 for pt in points)
         # The second axis and print units matter. Retain the source precision.
         grid=["<Noion<PrTE>", "P=.1,.2,T=1200,", "500.0001,[Ar]=1;"]
         table="".join(state(t,p,units="техн") for p in ("1.01972","2.03943") for t in (1200,500))

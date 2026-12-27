@@ -492,9 +492,10 @@ std::string extract_dos_report_block(const std::string& decoded,
                 // in column 76 was lost. Check actual tokens below so a
                 // number in a title is not mistaken for a split value.
                 if (next != report.npos && last != line.npos && last < line.size()-1) {
-                    const auto following=report.find_first_not_of(" \t\r",next+1);
+                    const auto following=report.find_first_not_of(" \t\r\n",next+1);
                     constexpr std::string_view numeric="0123456789.+-";
-                    if (numeric.find(line[last])!=numeric.npos ||
+                    const bool letter=(line[last]>='a' && line[last]<='z') || (line[last]>='A' && line[last]<='Z');
+                    if (letter || numeric.find(line[last])!=numeric.npos ||
                         (following!=report.npos && numeric.find(report[following])!=numeric.npos))
                         padded_numbers.emplace_back(next-(line_end+1),number);
                 }
@@ -1699,6 +1700,9 @@ bool matches_temperature_report(const DosJob& job,std::string_view table) {
     };
     const auto matches=[](std::string_view field,double expected) {
         field=trim_report_line(field);
+        // validate_report_padding admits a NUL in P only before the
+        // decimal point. Compare the remaining fraction to the input.
+        if(!field.empty() && field.front()=='\0')field.remove_prefix(1);
         if(field.empty() || field.size()>9 || !(expected>0) || !std::isfinite(expected))return false;
         double value{};
         const auto end=field.data()+field.size();
@@ -1713,34 +1717,87 @@ bool matches_temperature_report(const DosJob& job,std::string_view table) {
         }
         return std::abs(value-expected)<=.5*unit+std::numeric_limits<float>::epsilon()*expected;
     };
-    const auto header=job.print_technical_units ? "Характеристики равновесия - техн" : "Характеристики равновесия - СИ";
-    std::size_t count=0;
+    // A clipped final point may still start with each expected row label.
+    // Require every printed field before using the grid as evidence. NUL
+    // substitutions have already passed validate_report_padding.
+    const auto field=[](std::string_view row,std::size_t start,std::size_t end,std::string_view label) {
+        if(end>row.size() || row.substr(start,label.size())!=label)return false;
+        start+=label.size();
+        const auto text=trim_report_line(row.substr(start,end-start));
+        if(text.empty() || text.size()>9)return false;
+        if(text.front()=='\0')return true;
+        double value{};
+        const auto last=text.data()+text.size();
+        const auto parsed=std::from_chars(text.data(),last,value);
+        return parsed.ec==std::errc{} && parsed.ptr==last && std::isfinite(value);
+    };
+    // Older reports (EXAMPLE3, 5 and 7) use a fixed mix of Latin and
+    // Cyrillic letters. Keep both spellings exact, including the unit suffix.
+    const std::string_view units=job.print_technical_units ? "техн" : "СИ";
+    const std::string_view spacing=job.print_technical_units ? "     " : "       ";
+    // PA lists all printed sections. FOTH/DOTH also print a throat
+    // when it is not already requested by KP or a ratio of one.
+    std::size_t sections=job.nozzle_conditions_MPa.size();
+    if(job.nozzle_ratio_kind) {
+        const auto& ratios=job.nozzle_ratio_conditions;
+        sections=ratios.size()+std::none_of(ratios.begin(),ratios.end(),
+            [](const auto& ratio){return !ratio || *ratio==1;});
+    }
+    std::size_t count=0,remaining=0;
     while(!table.empty()) {
-        const auto title=trim_report_line(next());
-        const bool nozzle=(!job.nozzle_conditions_MPa.empty() || job.nozzle_ratio_kind) &&
-            (title=="Характеристики равновесия - СИ       (кp.ceчeниe)" ||
-             title=="Характеристики равновесия - СИ       (выx.ceчeниe)");
-        if(title!=header && !nozzle) {
-            if(title.substr(0,2)=="P=" || title.find("Характеристики равновесия")==0)return false;
+        auto title=trim_report_line(next());
+        constexpr std::string_view standard="Характеристики равновесия";
+        constexpr std::string_view legacy="Xapaктepиcтики paвновесия";
+        if(title.substr(0,standard.size())==standard)title.remove_prefix(standard.size());
+        else if(title.substr(0,legacy.size())==legacy)title.remove_prefix(legacy.size());
+        else {
+            if(title.substr(0,2)=="P=")return false;
             continue;
         }
-        const auto row=next();
-        if(row.size()!=77 || row.substr(0,8)!="      P=" || row.substr(21,2)!="T=" ||
-           row.substr(36,2)!="V=" || row.substr(51,2)!="S=" || row.substr(66,2)!="I=" ||
-           trim_report_line(row.substr(53,13)).empty() || trim_report_line(row.substr(68)).empty())return false;
-        for(std::string_view label:{"      U=","     k\"=","     MM=","      Z="}) {
-            const auto part=next();
-            if(part.substr(0,label.size())!=label || trim_report_line(part.substr(label.size())).empty())return false;
+        if(title.substr(0,3)!=" - " || title.substr(3,units.size())!=units)return false;
+        title.remove_prefix(3+units.size());
+        const bool nozzle=!title.empty();
+        if(nozzle) {
+            if(!remaining || title.substr(0,spacing.size())!=spacing)return false;
+            title.remove_prefix(spacing.size());
+            if(title!="(кp.ceчeниe)" && title!="(выx.ceчeниe)")return false;
         }
-        if(nozzle)continue;
-        if(count>=layout.count)return false;
+        const auto row=next();
+        const auto u=next(),k=next(),gas=next(),z=next();
+        if(row.size()!=77 || !field(row,0,21,"      P=") || !field(row,21,36,"T=") ||
+           !field(row,36,51,"V=") || !field(row,51,66,"S=") || !field(row,66,77,"I=") ||
+           u.size()!=77 || !field(u,0,21,"      U=") || !field(u,21,35,"M=") || !field(u,35,51,"Cp=") ||
+           !field(u,51,64,"k=") || !field(u,64,77,"Cp\"=") ||
+           k.size()!=77 || !field(k,0,21,"     k\"=") || !field(k,21,35,"A=") ||
+           !field(k,35,50,"Mu=") || !field(k,50,64,"Lt=") || !field(k,64,77,"Lt\"=") ||
+           gas.size()!=81 || !field(gas,0,18,"     MM=") || !field(gas,18,35,"Cp.г=") ||
+           !field(gas,35,50,"k.г=") || !field(gas,50,67,"MM.г=") || !field(gas,67,81,"R.г=") ||
+           !field(z,0,20,"      Z="))return false;
+        if(!job.mixtures.empty()) {
+            if(z.size()!=47 || !field(z,20,35,"Z1=") || !field(z,35,47,"Z2="))return false;
+        } else {
+            if(z.size()!=(nozzle ? 79 : 49) || !field(z,20,37,"Пл=") || !field(z,37,nozzle?53:49,"Bm="))return false;
+            if(nozzle && (!field(z,53,68,"n=") || !field(z,68,79,"W=")))return false;
+        }
+        if(nozzle) {
+            --remaining;
+            continue;
+        }
+        if(remaining || count>=layout.count)return false;
+        remaining=sections;
         const auto point=dos_prepare_point(job,layout,count++);
         if(!point.error.empty() || !matches(row.substr(23,13),point.t))return false;
         if(job.tv) {
             if(!matches(row.substr(38,13),point.v))return false;
-        } else if(!matches(row.substr(8,13),point.p/(job.print_technical_units?.0980665:1.)))return false;
+        } else if(!matches(row.substr(8,13),point.p/(job.print_technical_units?.0980665:1.))) {
+            // ASTRA converts via physical atmospheres with rounded factors.
+            // Reproduce that print path only when checking technical units.
+            if(!job.input_technical_units && !job.print_technical_units)return false;
+            const double atm=job.input_technical_units ? (point.p/.0980665)*.967839 : point.p*9.86923;
+            if(!matches(row.substr(8,13),atm*.101325*(job.print_technical_units?10.1972:1.)))return false;
+        }
     }
-    return count==layout.count;
+    return count==layout.count && remaining==0;
 }
 
 }

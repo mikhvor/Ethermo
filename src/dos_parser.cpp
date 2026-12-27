@@ -260,19 +260,38 @@ public:
     }
     // A clipped coefficient can look complete: He2 followed by Ar on
     // the next line also prints this way when column 76 contained a zero.
+    bool unpaired_formula_letter=false;
     void formula_character(std::string& result) {
         const char c=s[pos++];
         result+=c;
         const auto gap=pos;
         ws();
-        if(!number_breaks || gap==pos || pos==s.size())return;
+        if(!number_breaks)return;
+        // ASTRA pairs adjacent letters from the start of each run. Single
+        // letters must have an index before another element. In CaT|i the
+        // preceding pair is Ca, so the gap cannot split off an At atom.
+        const auto letter=[](char v){return (v>='a' && v<='z') || (v>='A' && v<='Z');};
+        unpaired_formula_letter=letter(c) && (result.size()==1 || !unpaired_formula_letter);
+        if(gap==pos || pos==s.size())return;
         const char next=s[pos];
         // Leave the sign and the final digit of a charge prefix alone.
         if(next=='*' || s.compare(pos,astra_printed_star.size(),astra_printed_star)==0)return;
-        const bool letter=(c>='a' && c<='z') || (c>='A' && c<='Z');
+        // A whole subscript can disappear between two element symbols
+        // (He2Ar) or immediately before a formula delimiter (FIX=H2-.1).
+        // A split inside Ar or He cannot hide an index between A/r or H/e.
+        const auto index_at_gap=[&] {
+            if(!letter(c) || s.find_first_not_of(" \t",gap)==pos)return false;
+            if(unpaired_formula_letter && !insensitive_element(std::string(1,c)))return false;
+            if(!letter(next))return true;
+            const auto after=s.find_first_not_of(" \t\r\n",pos+1);
+            // H|e2Ar may also be H1e2Ar in the original file.
+            if((next=='e' || next=='E') && after!=s.npos && digit(s[after]))return true;
+            if(after==s.npos || !letter(s[after]))return bool(insensitive_element(std::string(1,next)));
+            return bool(insensitive_element(std::string{next,s[after]}));
+        };
         const bool exponent_sign=(c=='+' || c=='-') && result.size()>1;
         const bool decimal=c=='.' && result.size()>1 && digit(result[result.size()-2]);
-        if(digit(c) || decimal || ((letter || exponent_sign) && (digit(next) || next=='.')))
+        if(digit(c) || decimal || ((letter(c) || exponent_sign) && (digit(next) || next=='.')) || index_at_gap())
             note_number_breaks(gap,pos);
     }
     void check_formula_letters(size_t start,size_t end) {
@@ -1524,7 +1543,9 @@ ElementVector normalized_elements(const ElementVector& raw) {
 DosJob Parser::parse(const AstraHeader* catalog) {
     if(s.size()>dos_source_limit) fail("input exceeds 1 MiB");
     const bool table_header=catalog!=nullptr;
-    DosJob j{};j.source=s;std::set<std::string> directives; bool technical_units=false, step=false, diagnostic_requested=false;size_t iteration_ranges=0;
+    DosJob j{};j.source=s;std::set<std::string> directives;
+    bool& technical_units=j.input_technical_units;
+    bool step=false, diagnostic_requested=false;size_t iteration_ranges=0;
     j.astra_user_database=table_header;
     while(peek()=='<') {
         expect('<');

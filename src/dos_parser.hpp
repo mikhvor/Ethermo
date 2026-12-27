@@ -121,6 +121,7 @@ struct DosJob {
     bool tv{}, uv{}, ps{}, vs{};
     DosPrintMode print_mode{DosPrintMode::molar};
     bool print_full_composition{}; // ASTRA defaults to dominant species only.
+    bool input_technical_units{}; // InTE and PrTE can be selected independently.
     bool print_technical_units{};
     double pressure_MPa{}, temperature_K{}, enthalpy_kJ_kg{};
     double volume_m3_kg{}, internal_energy_kJ_kg{}, entropy_kJ_kg_K{};
