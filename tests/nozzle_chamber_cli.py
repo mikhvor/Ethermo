@@ -164,12 +164,27 @@ def check_segmented_chambers(mode):
         return point
 
     success = "complete" if mode else "partial"
-    direct = solve("V=2,T=2000", success)["result"]
+    chamber = solve("V=2,T=2000", success)
+    direct = chamber["result"]
+    original = amounts(direct)
+    assert set(chamber["candidates"]) == original.keys() == {"Ar", "Na", "Na2", "Na(L)"}
+    assert original["Na2"] > 0 and original["Na(L)"] == 0
+
+    def check_composition(pair, point):
+        assert point["candidates"] == chamber["candidates"]
+        state = point["result"]["tp_result" if pair.startswith("P=") else "tv_result"]
+        values = amounts(state)
+        assert values.keys() == original.keys()
+        for name, value in original.items():
+            assert math.isclose(values[name], value, rel_tol=1e-6), (pair, mode, name, values)
+        return state
+
     p = direct["pressure_Pa"]
     s = direct["properties"]["entropy_J_per_K"] / 1000
     u = (direct["properties"]["enthalpy_J"] - 2*p) / 1000
     for pair in (f"V=2,U={u:.17g}", f"V=2,S={s:.17g}", f"P={p/1e6:.17g},S={s:.17g}"):
         reference = solve(pair, success, (1000, 2300))
+        check_composition(pair, reference)
         baseline = reference["nozzle"]["sections"]
         for bounds in ((), (1000, 4000)):
             point = solve(pair, ("complete", "partial") if mode else "partial", bounds)
@@ -177,7 +192,7 @@ def check_segmented_chambers(mode):
             assert any("камер" in w and "участ" in w for w in warnings), (pair, mode, warnings)
             if not mode or any("проверен не полностью" in w for w in warnings):
                 assert point["status"] == "partial"
-            state = point["result"]["tp_result" if pair.startswith("P=") else "tv_result"]
+            state = check_composition(pair, point)
             assert abs(state["temperature_K"] - 2000) < .001
             assert math.isclose(state["pressure_Pa"], p, rel_tol=1e-6)
             sections = point["nozzle"]["sections"]
@@ -188,6 +203,7 @@ def check_segmented_chambers(mode):
                 assert math.isclose(section["velocity_m_s"], ref["velocity_m_s"], rel_tol=1e-6)
         # Na2 changes fits at 1000 K even when all species cover the bounds.
         across_join = solve(pair, ("complete", "partial"), (500, 2300))
+        check_composition(pair, across_join)
         joined = across_join["nozzle"]["sections"]
         assert len(joined) == 2
         for section, ref in zip(joined, baseline):
@@ -778,9 +794,13 @@ def saturation(control, mode="", expected=None, feed="Na", volume=2, t=1000, ion
     chamber = result.get("tv_result", result.get("tp_result", result))
     sections = point["nozzle"]["sections"]
     assert len(sections) == len(expected)
-    def amounts(state):
-        return {s["name"]: s["amount_mol"] for s in state["species"]}
     initial = amounts(chamber)
+    if feed == "K" and ion == "Noion":
+        assert set(point["candidates"]) == initial.keys()
+        if "DEL=K2" in control:
+            assert initial.keys() == {"K", "K(L)"}
+        else:
+            assert initial.keys() == {"K", "K2", "K(L)"} and initial["K2"] > 0
     assert initial[feed + "(L)"] > 0 and initial[feed] > 0
     assert math.isclose(chamber["properties"]["ideal_gas_volume_m3"], volume)
     if feed == "Na":
