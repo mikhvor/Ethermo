@@ -6205,7 +6205,10 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
         if(bounded_catalog_ws)return std::array<double,2>{opts.t_min,opts.t_max};
         const std::string mode=job.shock_velocity_m_s ? "WS" : "PS";
         double lo=std::numeric_limits<double>::infinity(),hi=0;
-        for(const auto& species:table) {
+        // A completely prescribed gas has neither free products nor an
+        // electron gas. Unused rows must not extend its WS search range.
+        const bool prescribed=!fixed_gases.empty() && feed==ElementVector{};
+        if(!prescribed)for(const auto& species:table) {
             budget.checkpoint();
             // The implicit ASTRA electron is valid up to 100000 K, but
             // cannot by itself supply any of the feed elements.
@@ -6240,7 +6243,15 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
         // A private table can lie entirely outside the default bracket.
         // Select, validate and solve over the same gas range. Partial
         // coverage is handled by the interval planner below.
-        const auto bounds=shock_gas_range(flow_elements,*special_budget,data,removed,result.fixed_species);
+        auto free_feed=flow_elements;
+        if(!result.fixed_species.empty()) {
+            try {
+                if(inventory_for(flow_elements).specified())free_feed={};
+            } catch(const std::runtime_error&) {
+                // Preserve the original bracket until the row reports its balance error.
+            }
+        }
+        const auto bounds=shock_gas_range(free_feed,*special_budget,data,removed,result.fixed_species);
         selection_min=opts.t_min=result.options.t_min=bounds[0];
         selection_max=opts.t_max=result.options.t_max=bounds[1];
     }

@@ -1348,6 +1348,30 @@ def check_overlay_shock_compositions(invoke, bas, data, rows):
                 for key in ("status", "candidates", "result", "shock_segment_search", "thermodynamic_data"):
                     assert point.get(key) == scalar.get(key), (mode, target, flags, key)
 
+    # FIX consumes every Ne atom. Neither the wider Ne2 table nor the
+    # electron fit may extend the pressure search past the data for Ne.
+    # A bad Ar fit in a different composition must not change this result.
+    for mode in ("Ion", "Noion"):
+        for target in ("PS=.3", "WS=500"):
+            def fixed(feed):
+                return invoke(f"<{mode}<Shock<Incomp>P=.1,I=2200,V=2.5,{target},{feed},"
+                              "FIX=Ne-49.55475056616302;\nNe2,200,6000,45,5,0,0,0,0,0,-20000;\nEND")["points"]
+
+            bas.write_bytes(add_ions(data, dict(rows))[0])
+            solo, = fixed("(100%Ne)")
+            assert solo["incomp_base"] == "ASTRA.BAS" and solo["status"] == "ok"
+            state = solo["result"]["tp_result"]
+            close(state["temperature_K"], 1433.167873 if target == "PS=.3" else 1597.797964)
+            assert not solo["candidates"] and [s["name"] for s in state["species"]] == ["Ne"]
+            assert state["species"][0]["amount_mol"] == 49.55475056616302
+            damaged = bytearray(bas.read_bytes())
+            struct.pack_into("<f", damaged, offset(rows["Ar"][0][0], 3), math.nan)
+            bas.write_bytes(damaged)
+            first, bad, last = fixed("(N0%Ne),(N1%Ar),N0=100,0,100,N1=0,100,0")
+            assert bad["status"] == "error" and "FIX" in bad["error"]
+            for point in (first, last):
+                assert point["incomp_base"] == "ASTRA.BAS" and point["result"] == solo["result"]
+
 
 def check_partial_bas_compositions(invoke, bas, data, rows):
     bas.write_bytes(add_ions(data, dict(rows))[0])

@@ -820,6 +820,9 @@ static void load_incomp_base(DosJob& job,const fs::path& file,std::optional<std:
                    job.composition_catalogs.at(i)!=DosPointCatalog::supplement)continue;
                 DosJob probe;
                 probe.ionized=job.ionized;
+                // A fully fixed neutral Shock row needs no free cation.
+                probe.shock=job.shock;
+                if(job.shock)probe.fixed_species=job.fixed_species;
                 // The user table may supply the only cation for this feed.
                 probe.astra_overlay_database=job.astra_overlay_database;
                 probe.astra_user_species=job.astra_user_species;

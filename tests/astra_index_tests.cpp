@@ -5,6 +5,7 @@
 #include "dos_report.hpp"
 #include "local_astra_catalog.hpp"
 #include "mx_resolver.hpp"
+#include "test_sandbox.hpp"
 
 #include <algorithm>
 #include <array>
@@ -3354,8 +3355,8 @@ void check_binary_without_carrier(const std::filesystem::path& path) {
           std::abs(amount(vapor,"CuO(c)")-1.8757891526e-8)<1e-16,"copper vapor projection");
     for(const std::string mode:{"Ion","Noion"}) {
         const auto at=[&](const std::string& v){return run("<"+mode+">V="+v+","+copper+",FIX=Cu-.01;");};
-        const auto small=at(".08593186"),large=at(".08593187");
-        check(amount(small,"Cu(c)")>1e-11 && amount(small,"CuO(c)")>2e-10 &&
+        const auto lower_volume=at(".08593186"),large=at(".08593187");
+        check(amount(lower_volume,"Cu(c)")>1e-11 && amount(lower_volume,"CuO(c)")>2e-10 &&
               amount(large,"Cu(c)")==0 && amount(large,"CuO(c)")==0 &&
               amount(large,"Cu2O(c)")>6.98 && amount(large,"Cu")==.01,"copper oxide stability boundary");
     }
@@ -6681,7 +6682,19 @@ void check_nosol_alkali(const std::filesystem::path& path) {
     }
 }
 
-void check_shock_bas(const std::filesystem::path& path) {
+void check_shock_bas(const std::filesystem::path& path,std::string bytes) {
+    // Preserve the full directory but invalidate an Ar coefficient in a
+    // private copy. Loading Ag in the same grid must retry by composition.
+    TestSandbox sandbox;
+    const auto broken=sandbox.path()/"ASTRA.BAS";
+    sandbox.reserve_file(broken);
+    word(bytes,69,3,0x7fc00000);
+    {
+        std::ofstream out(broken,std::ios::binary);
+        out.write(bytes.data(),static_cast<std::streamsize>(bytes.size()));
+        out.close();
+        check(bool(out),"could not write the partial BAS fixture");
+    }
     using Catalog=DosPoint::Catalog;
     const auto run=[&](const std::string& text,DosOptions opts={}) {
         auto job=parse_dos(text);
@@ -6741,6 +6754,21 @@ void check_shock_bas(const std::filesystem::path& path) {
                   "Shock lost the fully prescribed neutral composition without a cation");
             if(full.points.size()>1)check(!full.points.at(1).error.empty() && !full.points.at(1).shock_result,
                                          "excess Ag in a different row bypassed FIX validation");
+        }
+        // The extra dimer covers colder temperatures than the fixed
+        // gas, but no silver remains available to form that dimer.
+        for(const auto* feed:{"(100%Ag)","(N0%Ag),(N1%Ar),N0=100,0,N1=0,100"}) {
+            auto job=parse_dos("<Ion<Shock<Incomp>P=.1,I=2700,V=2.5,"+condition+","+
+                               feed+fix+"\nAg2,200,6000,45,5,0,0,0,0,0,-20000;\nEND");
+            const auto& source=job.composition_points.size()>1 ? broken : path;
+            apply_local_astra_catalog(job,source.parent_path()/"data"/"unused-index-test.txt");
+            DosOptions options;
+            options.shock_temperature_auto=ws;
+            const auto full=execute_dos(job,options,nasa_species());
+            const auto& row=full.points.at(0);
+            check(row.incomp_bas && matches(row,ws?1614.19242:2191.60074) &&
+                  row.candidates.empty() && amount(row.shock_result->tp_result,"Ag")==9.270572791610503,
+                  "Incomp changed the WS bracket for a fully fixed neutral gas");
         }
         const auto missing=run(ag+"(N0%Ar),(N1%Lu),N0=100,0,N1=0,100;");
         check(missing.points.at(1).error.find(ws?"WS:":"PS:")!=std::string::npos,
@@ -6836,7 +6864,7 @@ void check_installed_catalog(const std::filesystem::path& path) {
     check_nickel_entropy(path);
     check_nitrate_transitions(path);
     check_nosol_alkali(path);
-    check_shock_bas(path);
+    check_shock_bas(path,bytes);
     {
         const auto run=[&](const std::string& feed,bool nosol) {
             auto job=parse_dos(std::string(nosol?"<Noion<NoSol<Incomp>":"<Noion<Incomp>")+
