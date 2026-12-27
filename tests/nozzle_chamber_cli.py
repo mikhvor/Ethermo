@@ -309,9 +309,33 @@ def check_frex_gas_bounds():
     assert 500 < cold["exit_state"]["temperature_K"] < 1000
     assert abs(cold["exit_state"]["temperature_K"] - reference["exit_state"]["temperature_K"]) < .001
 
+    # Tfr below an unchecked fit does not invalidate a warmer outlet.
+    # This applies to the automatic 300 K retry and explicit bounds.
+    for bounds in (None, (500, 2300)):
+        for tfr in (900, 2400):
+            for kind, expected in (("FOTH", 1214.07), ("DOTH", 1089.38)):
+                for values, i in (("1.1,2", 0), ("2,1.1", 1)):
+                    point = solve(vt, f"{kind}={values},Tfr={tfr}", bounds, "partial")
+                    conditions = point["nozzle_condition_results"]
+                    assert conditions[i]["status"] == "ok" and conditions[i]["section_index"] == 1
+                    assert conditions[1-i]["status"] == "error"
+                    assert "Na2" in conditions[1-i]["error"] and "1000" in conditions[1-i]["error"]
+                    throat, outlet = point["nozzle"]["sections"]
+                    assert abs(throat["exit_state"]["temperature_K"] - 1502.23) < .02
+                    assert abs(outlet["exit_state"]["temperature_K"] - expected) < .02
+
+        # Above the chamber Tfr is not reached. A cold trial containing
+        # liquid must not hide a warmer equilibrium exit.
+        for control in ("PA=.15", "PA=KP,.15"):
+            flow = solve("V=2,T=2200", control + ",Tfr=2400", bounds)
+            assert abs(flow["nozzle"]["sections"][-1]["exit_state"]["temperature_K"] - 1806.19) < .01
+
+    hot = solve(vt, "PA=KP,Tfr=900", (500, 2300), "partial")
+    assert abs(hot["nozzle"]["sections"][0]["exit_state"]["temperature_K"] - 1502.23) < .02
+
     # A real crossing before freezing and a throat outside the manual
     # range must still fail, without publishing an unchecked section.
-    failed = solve(vt, "PA=KP,Tfr=900", (500, 2300), "failed")
+    failed = solve(vt, "PA=.02,Tfr=900", (500, 2300), "failed")
     assert "Na2" in failed["error"] and "nozzle" not in failed
     failed = solve(vt, "FOTH=1.1", (1600, 2300), "failed")
     assert failed["status"] == "error" and "nozzle" not in failed

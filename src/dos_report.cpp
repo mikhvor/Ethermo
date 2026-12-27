@@ -2214,12 +2214,17 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                 const bool split_nasa_6000=!job.frozen_nozzle && !table_nozzle && !condensed_chamber &&
                     nozzle_nasa_6000_join(inlet,data,nozzle_minimum,nozzle_maximum);
                 std::string fit_limit;
-                // In Frex a manual lower bound can lie beyond a gas fit
-                // jump below the throat. Keep the equilibrium search on the
-                // chamber side. The frozen section has its own fit checks.
+                // The equilibrium path can stop above a gas fit jump. Include
+                // the automatic cold retry when Tfr is below the standard
+                // range or above the chamber. Frozen fits are checked separately.
+                const bool cold_tfr=has_tfr && !opts.temperature_bounds_explicit &&
+                    nozzle_minimum==1000 && (*job.freeze_temperature_K<nozzle_minimum ||
+                                            *job.freeze_temperature_K>chamber.temperature_K) &&
+                    std::any_of(chamber.amounts.begin(),chamber.amounts.end(),
+                                [](const auto& a){return a.condensed;});
                 const bool frozen_gas_path=check_path && !condensed_chamber && !pure_vapor &&
                     (has_throat || (has_tfr && *job.freeze_temperature_K!=chamber.temperature_K)) &&
-                    opts.temperature_bounds_explicit && nozzle_minimum<chamber.temperature_K;
+                    (opts.temperature_bounds_explicit || cold_tfr) && nozzle_minimum<chamber.temperature_K;
                 if((hot_chamber && !table_nozzle && !condensed_chamber && !split_nasa_6000) || frozen_gas_path) {
                     // A join below the requested exit cannot invalidate the
                     // continuous, hotter part of the expansion. Restrict
@@ -2230,9 +2235,10 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                         const auto& row=find_species(data,name);
                         if(!row.condensed)gases.push_back(row);
                     }
-                    nozzle_minimum=overlay_nozzle_floor(gases,free_elements,inlet.fixed_species,{},nozzle_minimum,
-                                                        std::min(nozzle_maximum,chamber.temperature_K),
-                                                        active_budget,search,fit_limit);
+                    const double cold_limit=overlay_nozzle_floor(gases,free_elements,inlet.fixed_species,{},
+                        frozen_gas_path && cold_tfr ? 300. : nozzle_minimum,
+                        std::min(nozzle_maximum,chamber.temperature_K),active_budget,search,fit_limit);
+                    nozzle_minimum=std::max(nozzle_minimum,cold_limit);
                     if(frozen_gas_path && search.equilibrium_floor_K)point.partial_nozzle=true;
                 } else if(overlay_path && nozzle_minimum<nozzle_maximum) {
                     nozzle_minimum=overlay_nozzle_floor(data,free_elements,inlet.fixed_species,result.excluded_species,
@@ -2317,6 +2323,9 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                 };
                 std::vector<NozzleAreaGap> area_gaps;
                 std::string phase_limit;
+                if(frozen_gas_path && has_tfr && search.equilibrium_floor_K &&
+                   (*job.freeze_temperature_K<search.equilibrium_floor_K || *job.freeze_temperature_K>chamber.temperature_K))
+                    phase_limit=fit_limit;
                 std::optional<std::vector<NozzleAreaGap>> manual_gaps;
                 const auto temperature_limited=[&] {
                     return std::any_of(area_gaps.begin(),area_gaps.end(),[](const auto& gap){return gap.temperature_limited;});

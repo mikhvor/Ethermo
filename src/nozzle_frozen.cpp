@@ -370,7 +370,9 @@ NozzleThroatResult frozen_throat(NozzleRequest q,const std::vector<Species>& dat
   }
   return throat;
  };
- const bool can_retry=options.automatic_bounds && q.minimum_K==1000 && q.chamber.temperature_K>300;
+ const double retry_floor=options.search ? std::max(300.,options.search->equilibrium_floor_K) : 300.;
+ const bool can_retry=options.automatic_bounds && q.minimum_K==1000 &&
+                      retry_floor<q.minimum_K && q.chamber.temperature_K>retry_floor;
  if(options.search && !can_retry)q.refine_temperature_edge=true;
  if(!can_retry || q.chamber.temperature_K>q.minimum_K) {
   try {return estimate();}
@@ -378,9 +380,11 @@ NozzleThroatResult frozen_throat(NozzleRequest q,const std::vector<Species>& dat
   catch(const NozzleThroatScanMiss&){if(!can_retry)throw;}
  }
  q.budget->checkpoint();
- q.minimum_K=300;
+ q.minimum_K=retry_floor;
  q.refine_temperature_edge=true;
- if(options.search)options.search->warn("Frex. В исходных границах максимум расхода не найден. Повторный поиск горла от 300 К в пределах общего времени расчёта.");
+ if(options.search)options.search->warn("Frex. В исходных границах максимум расхода не найден. Повторный поиск горла от "+
+                                       (retry_floor==300 ? std::string("300") : std::to_string(retry_floor))+
+                                       " К в пределах общего времени расчёта.");
  return estimate();
 }
 
@@ -450,10 +454,11 @@ NozzleResult equilibrium_to_tfr(NozzleRequest q,double tfr,const std::vector<Spe
  // Narrow the lower P,S endpoint toward Tfr only to resolve an unsuitable
  // cold endpoint. Each retry uses the same equilibrium solver and budget;
  // failure is never interpreted as a phase boundary or a valid state.
+ if(options.search)q.minimum_K=std::max(q.minimum_K,options.search->equilibrium_floor_K);
  double lower=q.minimum_K,upper=t0;
  for(unsigned i=0;;++i){
   try{return before_freezing(q,data,options);}catch(const CalculationCancelled&){throw;}catch(const std::runtime_error& e){
-   if(!(tfr>0&&tfr<t0)||i>=40)throw;
+   if(!(tfr>0 && (tfr<t0 || (options.search && &data==&nasa_species()))) || i>=40)throw;
    const std::string message=e.what();
    if(message.find("P,S does not support positive condensed phases")!=std::string::npos)lower=q.minimum_K;
    else if(message.find("P,S entropy root is not bracketed")!=std::string::npos)upper=q.minimum_K;
@@ -501,7 +506,8 @@ FrozenTemperatureSections temperature_sections(const NozzleRequest& original,dou
    break;
   }
  }
- if(tfr>t0 || ((options.condensed || options.search) && tfr<r.minimum_K) || unavailable) {
+ if(tfr>t0 || ((options.condensed || options.search) && tfr<r.minimum_K) ||
+    (options.search && tfr<options.search->equilibrium_floor_K) || unavailable) {
   if(locate_only)return result;
   for(double p:pressures) {
    auto exit=evaluate(p);
