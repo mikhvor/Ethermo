@@ -475,6 +475,32 @@ def check_graphite_alkali():
     assert abs(volume["nozzle"]["sections"][2]["exit_state"]["temperature_K"] - 849.924) < .001
 
 
+def check_potassium_onset():
+    # The midpoint near 750.22872 K is numerically indeterminate. The
+    # outlet still has to satisfy entropy, energy and potassium balance.
+    feed = "(90%Ar),(10%K)"
+    for request in ("DOTH=1.1,1.2,1.3", "FOTH=1.44"):
+        point, = run("V=2,T=1500", request, "", "partial", feed)
+        chamber = point["result"]
+        parts = point["nozzle"]["sections"]
+        if request.startswith("DOTH"):
+            assert len(parts) == 3
+            assert amounts(parts[0]["exit_state"])["K(L)"] == 0
+            parts = parts[1:]
+        else:
+            assert len(parts) == 1
+        for part, t, liquid in zip(parts, (737.91477, 718.15531), (.203299, .520849)):
+            state = part["exit_state"]
+            n = amounts(state)
+            assert abs(state["temperature_K"] - t) < .001
+            assert abs(n["K(L)"] - liquid) < .00001
+            assert math.isclose(n["K"] + 2*n["K2"] + n["K(L)"], 100/39.0983, rel_tol=1e-8)
+            assert abs(part["entropy_residual_J_per_K"]) < .0001
+            drop = chamber["properties"]["enthalpy_J"] - state["properties"]["enthalpy_J"]
+            assert math.isclose(2*drop, part["velocity_m_s"]**2, rel_tol=1e-8)
+            assert any("начало конденсации K(L)" in w for w in part["warnings"])
+
+
 def check_vapor_inlet():
     def solve(control, expected, mode="", feed="Na", t=1300, ion="Noion"):
         point, = run(f"V=2,T={t}", control, mode, "partial", f"(100%{feed})", ion=ion)
@@ -705,6 +731,7 @@ with tempfile.TemporaryDirectory() as directory:
     check_frex_ion_fit_above_chamber()
     check_nosol_carbon_grid()
     check_graphite_alkali()
+    check_potassium_onset()
     check_vapor_inlet()
     check_solid_alumina()
     check_phase_change_in_list()

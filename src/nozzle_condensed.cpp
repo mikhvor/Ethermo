@@ -128,6 +128,12 @@ void check_onset(const Result& cold,const Result& hot,const Evaluate& at_entropy
    const double t=cold.temperature_K+(hot.temperature_K-cold.temperature_K)*fraction;
    try {mid=at_entropy(t,cold.pressure_Pa,hot.pressure_Pa);break;}
    catch(const MXPhaseIndeterminate&) {}
+   catch(const TPPhaseSearchError& e) {
+    // At saturation the TP solver can be unable to choose a phase
+    // even at an intermediate pressure. Keep both verified endpoints
+    // and try the same off-centre temperatures as for the MX solver.
+    if(e.kind!=TPPhaseSearchError::Kind::condensed_stability || fraction==.75)throw;
+   }
   }
   if(!mid)throw MXPhaseIndeterminate();
   check_onset(cold,*mid,at_entropy,warnings,mode,depth+1);
