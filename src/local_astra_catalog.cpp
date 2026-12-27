@@ -803,10 +803,12 @@ static void load_incomp_base(DosJob& job,const fs::path& file,std::optional<std:
         trial.warnings.clear();
         auto base=std::make_shared<DosOverlayFallback>();
         std::vector<Species> rows;
+        const bool nozzle=astra_table_nozzle(job);
+        const bool per_composition=job.composition_points.size()>1 && feeds.size()>1 &&
+            (nozzle || (!job.ionized && !job.hp && !job.uv && !job.ps && !job.vs));
         try {rows=select_bas_rows(trial,bytes,feeds,true);}
-        catch(const std::runtime_error&) {if(feeds.size()<2 || job.ionized)throw;}
-        if(rows.empty() && job.composition_points.size()>1 && feeds.size()>1 && !job.ionized &&
-           !job.hp && !job.uv && !job.ps && !job.vs) {
+        catch(const std::runtime_error&) {if(feeds.size()<2 || (job.ionized && !nozzle))throw;}
+        if(rows.empty() && per_composition) {
             // A partial BAS may cover some N rows. Keep this decision
             // independent of both the order of mixtures and the TXT rows.
             base->supported_compositions.resize(job.composition_points.size());
@@ -817,15 +819,19 @@ static void load_incomp_base(DosJob& job,const fs::path& file,std::optional<std:
                 if(job.exclusions.empty() && !job.composition_catalogs.empty() &&
                    job.composition_catalogs.at(i)!=DosPointCatalog::supplement)continue;
                 DosJob probe;
-                probe.ionized=false;
+                probe.ionized=job.ionized;
+                // The user table may supply the only cation for this feed.
+                probe.astra_overlay_database=job.astra_overlay_database;
+                probe.astra_user_species=job.astra_user_species;
                 try {
-                    if(select_bas_rows(probe,bytes,{*cp.elements},true).empty())continue;
+                    if(select_bas_rows(probe,bytes,{*cp.elements},true).empty() || probe.ionized!=job.ionized)continue;
                 } catch(const std::runtime_error&) {continue;}
                 feeds.push_back(*cp.elements);
                 base->supported_compositions[i]=true;
             }
             trial.warnings.clear();
             trial.local_astra_index.reset();
+            trial.ionized=job.ionized;
             if(!feeds.empty())rows=select_bas_rows(trial,bytes,feeds,true);
         }
         if(rows.empty() || trial.ionized!=job.ionized) {

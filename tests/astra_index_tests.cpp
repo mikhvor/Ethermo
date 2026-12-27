@@ -1493,6 +1493,81 @@ void check_incomp_tables(const std::filesystem::path& path={}) {
             (void)direct_state(item);
         }
     }
+    if(!path.empty()) {
+        // Ni(c) ends at 4700 K. Only the Ni row needs the alternate
+        // base, which lacks Ni. Both Zn rows must retain the BAS path.
+        const std::string tail=",PA=.17,(99%Ar),(N0%Zn),(N1%Ni),N0=1,0,1,N1=0,1,0;"
+                               "\nAr2,200,6000,45,5,0,0,0,0,0,-20000;\nEND";
+        DosOptions options;
+        options.t_min=1000;
+        options.t_max=5000;
+        options.temperature_bounds_explicit=true;
+        for(const auto* mode:{"","<Frex"}) {
+            for(const auto* pair:{"V=2,U=970","P=.2,I=1800","V=2,S=4.8836982778","P=.2,S=5.0359338235"}) {
+                auto job=parse_dos(std::string("<Noion")+mode+"<Incomp>"+pair+tail);
+                apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+                const auto series=execute_dos(job,options,nasa_species());
+                check(series.points.size()==3,"missing inverse nozzle chamber");
+                const auto& missing=series.points.at(1);
+                check(!missing.incomp_bas && !missing.error.empty() && warned(missing,"NASA"),
+                      "missing Ni must fail only on its own fallback row");
+                for(auto i:{0,2}) {
+                    const auto& pt=series.points.at(i);
+                    check(pt.incomp_bas && pt.nozzle_sections.size()==1 && pt.error.empty(),
+                          "neighboring Ni row displaced the Zn chamber");
+                    const auto& chamber=job.uv ? pt.uv_result.value().tv_result :
+                        job.vs ? pt.vs_result.value().tv_result : job.ps ? pt.ps_result.value().tp_result :
+                        std::get<SingleSnapshot>(pt.output.value().snapshot.value().result).hp_result.value().tp_result;
+                    const bool volume=pair[0]=='V';
+                    check(std::abs(chamber.temperature_K-(volume?3551.68:3732.37))<.01 && amount(chamber,"Zn")>0,
+                          "wrong inverse nozzle chamber on BAS");
+                    const auto& section=pt.nozzle_sections.front();
+                    const auto verify_exit=[&](const auto& exit) {
+                        check(std::abs(exit.temperature_K-(volume?2607.37:3497.47))<.01 &&
+                              std::any_of(exit.amounts.begin(),exit.amounts.end(),[](const auto& a) {
+                                  return a.name=="Zn" && a.moles>0;
+                              }),"wrong inverse nozzle exit on BAS");
+                    };
+                    if(job.frozen_nozzle)verify_exit(section.frozen_result.value().exit);
+                    else verify_exit(section.state.exit.tp_result);
+                }
+            }
+        }
+        // The fit boundary of Ag(c) need not cross the chamber or exit.
+        auto silver=parse_dos("<Noion<Incomp>P=.2,S=5.0212805168,PA=.17,(99%Ar),(1%Ag);"
+                              "\nAr2,200,6000,45,5,0,0,0,0,0,-20000;\nEND");
+        apply_local_astra_catalog(silver,path.parent_path()/"data"/"unused-index-test.txt");
+        const auto report=execute_dos(silver,options,nasa_species());
+        const auto& ag=report.points.at(0);
+        check(ag.incomp_bas && ag.nozzle_sections.size()==1 && ag.error.empty() &&
+              std::abs(ag.ps_result.value().tp_result.temperature_K-3728.34)<.01 &&
+              std::abs(ag.nozzle_sections.front().state.exit.tp_result.temperature_K-3493.68)<.01,
+              "an inactive silver fit boundary blocked the P,S chamber");
+
+        // Carbon is C(c) in BAS and C(gr) in NASA. With Noion only the
+        // Ar/C chamber needs NASA, with Ion He+ needs it too. Resolve DEL
+        // per composition even when the previous row already used NASA.
+        options.t_max=9000;
+        for(bool ionized:{false,true})for(const auto* pair:{"V=2,U=469.253","P=.2,I=1000"}) {
+            auto job=parse_dos(std::string(ionized?"<Ion":"<Noion")+"<Incomp>"+pair+
+                ",PA=.1,(N0%He),(N1%Ar),(N2%C),N0=100,0,100,N1=0,99,0,N2=0,1,0,DEL=K*C;"
+                "\nHe,200,10000,45,20,0,0,0,0,0,-30000;\nEND");
+            apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+            const auto series=execute_dos(job,options,nasa_species());
+            for(auto i:{0,2}) {
+                const auto& he=series.points.at(i);
+                check(he.incomp_bas==!ionized && he.nozzle_sections.size()==1 && he.error.empty(),
+                      "incorrect He fallback next to excluded graphite");
+            }
+            const auto& carbon=series.points.at(1);
+            check(!carbon.incomp_bas && warned(carbon,"NASA") && carbon.nozzle_sections.size()==1 &&
+                  carbon.error.empty(),"incorrect per-chamber fallback with DEL");
+            const auto& exit=carbon.nozzle_sections.front().state.exit.tp_result;
+            check(std::find(carbon.candidates.begin(),carbon.candidates.end(),"C(gr)")==carbon.candidates.end() &&
+                  amount(exit,"C")>0 && std::abs(exit.temperature_K-(job.uv?1209.82:1412.53))<.01,
+                  "excluded graphite returned on the NASA path");
+        }
+    }
     for(const bool reversed:{false,true}) {
         const auto temps=reversed?"9000,2000,9000":"2000,9000,2000";
         const std::string input=std::string("<Noion<Incomp>P=.2,T=")+temps+

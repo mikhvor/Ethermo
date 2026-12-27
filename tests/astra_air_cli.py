@@ -1278,6 +1278,52 @@ def check_ion_bas_constraints(invoke, bas, data, rows):
             assert {s["name"]: s["amount_mol"] for s in pt["result"]["species"]}["Xe2"] == 1
 
 
+def check_overlay_chamber_compositions(invoke, bas, data, rows):
+    # This file covers Ar but not Ni. Reuse an identical chamber on either
+    # side of a failed NASA fallback, including ionized, inverse and V cases.
+    for mode in ("Noion", "Ion"):
+        bas.write_bytes(add_ions(data, dict(rows))[0] if mode == "Ion" else data)
+        for axis in ("P=.2", "V=2"):
+            def run(condition, feed="(100%Ar)"):
+                return invoke(f"<{mode}<Incomp>{axis},{condition},PA=.06,{feed};\n"
+                              "Ar2,200,6000,45,5,0,0,0,0,0,-20000;\nEND")["points"]
+
+            direct = run("T=1300")[0]
+            state = direct["result"]
+            entropy = state["properties"]["entropy_J_per_K"] / 1000
+            h = state["properties"]["enthalpy_J"] / 1000
+            energy = f"I={h:.17g}" if axis.startswith("P") else f"U={h - 2*state['pressure_Pa']/1000:.17g}"
+            for condition in ("T=1300", f"S={entropy:.17g}", energy):
+                scalar = direct if condition == "T=1300" else run(condition)[0]
+                assert scalar["status"] in ("ok", "partial") and len(scalar["nozzle"]["sections"]) == 1
+                first, missing, last = run(condition, "(99%Ar),(N0%Ni),N0=0,1,0")
+                assert missing["incomp_base"] == "NASA9_pinned" and missing["status"] == "error"
+                for point in (first, last):
+                    assert point["incomp_base"] == "ASTRA.BAS" and point["status"] == scalar["status"]
+                    for key in ("candidates", "result", "nozzle"):
+                        assert point[key] == scalar[key], (mode, axis, condition, key)
+
+    # A bad Xe+ fit must switch only the Xe composition to NASA. All
+    # chambers, including the fallback, should match their scalar runs.
+    damaged, slots = add_ions(data, dict(rows))
+    struct.pack_into("<f", damaged, offset(slots["Xe+"], 3), math.nan)
+    bas.write_bytes(damaged)
+    for pair in ("P=.2,I=900", "P=.2,S=4.7", "V=2,U=600", "V=2,S=4.7"):
+        def ionized(feed):
+            return invoke(f"<Ion<Incomp>{pair},PA=.06,{feed};\n"
+                          "Ar2,200,6000,45,5,0,0,0,0,0,-20000;\nEND")["points"]
+
+        argon, = ionized("(100%Ar)")
+        xenon, = ionized("(99%Ar),(1%Xe)")
+        grid = ionized("(99%Ar),(N0%Xe),N0=0,1,0")
+        assert [p["incomp_base"] for p in grid] == ["ASTRA.BAS", "NASA9_pinned", "ASTRA.BAS"]
+        assert any("NASA" in w for w in grid[1]["warnings"])
+        for point, scalar in zip(grid, (argon, xenon, argon)):
+            assert point["status"] in ("ok", "partial") and len(point["nozzle"]["sections"]) == 1
+            for key in ("status", "candidates", "result", "nozzle"):
+                assert point[key] == scalar[key], (pair, key)
+
+
 def check_partial_bas_compositions(invoke, bas, data, rows):
     bas.write_bytes(add_ions(data, dict(rows))[0])
     mix = "(N0%Xe),(N1%Ar),N0=0,50,0,50,N1=0,50,0,50"
@@ -1604,6 +1650,7 @@ def check_install(long_path=False):
             check_bas_constraints(invoke, bas, data, rows, check_source)
             check_inactive_phases(invoke, bas, data, rows)
             check_ion_bas_constraints(invoke, bas, data, rows)
+            check_overlay_chamber_compositions(invoke, bas, data, rows)
             check_partial_bas_compositions(invoke, bas, data, rows)
             check_bas_grids(invoke, bas, data, rows)
         bas.write_bytes(data)
