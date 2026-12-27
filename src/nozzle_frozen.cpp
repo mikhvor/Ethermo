@@ -582,7 +582,15 @@ FrozenTemperatureSections temperature_sections(const NozzleRequest& original,dou
    for(unsigned i=1;i<=64;++i){lo=std::log(p0)+(std::log(minp)-std::log(p0))*i/64;low_state=trial(std::exp(lo));flo=low_state.properties.entropy_J_per_K-chamber.properties.entropy_J_per_K;if(!std::isfinite(flo))throw std::runtime_error("Freeze entropy residual invalid");if(flo>=0){bracketed=true;break;}hi=lo;}
   }
   if(!bracketed && locate_only)return result;
-  if(!bracketed){for(double p:pressures){auto e=evaluate(p);if(e.exit.tp_result.temperature_K<=tfr)throw std::runtime_error("Freeze-temperature crossing unresolved between probes");result.sections.push_back({std::move(e),{}});}result.warnings.push_back("Freeze temperature was not reached on sampled pressures; states between samples remain unverified.");return result;}
+  if(!bracketed) {
+   for(double p:pressures)options.append_pressure(p,[&] {
+    auto e=evaluate(p);
+    if(e.exit.tp_result.temperature_K<=tfr)throw std::runtime_error("Freeze-temperature crossing unresolved between probes");
+    result.sections.push_back({std::move(e),{}});
+   });
+   result.warnings.push_back("Freeze temperature was not reached on sampled pressures; states between samples remain unverified.");
+   return result;
+  }
   if(!saturated)for(unsigned i=0;i<60;++i){const double mid=(lo+hi)/2;auto v=trial(std::exp(mid));const double f=v.properties.entropy_J_per_K-chamber.properties.entropy_J_per_K;if(f>=0){lo=mid;low_state=std::move(v);flo=f;}else hi=mid;if(hi-lo<1e-12)break;}
   const double pf=low_state.pressure_Pa,scale=std::max(1.0,std::abs(chamber.properties.entropy_J_per_K));
   if(std::abs(flo)>1e-9*scale)throw std::runtime_error("Freeze entropy residual unresolved");

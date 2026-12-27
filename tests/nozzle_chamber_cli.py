@@ -693,6 +693,20 @@ def check_saturation_gap():
             assert "разрыв" in entries[1 + bool(throat)]["error"]
             assert [e["section_index"] for e in entries if e["status"] == "ok"] == list(range(2 + bool(throat)))
 
+    # All requested exits lie upstream of Tfr. The pressure jump
+    # must stay local when there are no frozen exits at all.
+    for feed, gap, valid in (("Na", ".0195079984", [".0175", ".016"]),
+                             ("K", ".073392051", [".07", ".08"])):
+        prefix = "Tfr=980,PA="
+        def pressure(values):
+            point, = run("V=1,T=1010", prefix + ",".join(values), "<Frex", "partial", f"(100%{feed})")
+            return point
+        reference = pressure(valid)["nozzle"]["sections"]
+        assert all(s["exit_state"]["temperature_K"] > 980 for s in reference)
+        mixed = pressure([valid[0], gap, valid[1]])
+        assert [e["status"] for e in mixed["nozzle_condition_results"]] == ["ok", "error", "ok"]
+        assert mixed["nozzle"]["sections"] == reference
+
 
 def check_frozen_liquid_limit():
     # The frozen flow cannot replace K(L) with solid K below its table.
