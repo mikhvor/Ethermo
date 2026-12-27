@@ -5585,8 +5585,14 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
             }
         }
         DosOptions inner_opts=opts;
-        const bool carbon_uv_auto_disabled=bool(transformed.carbon_model) && inner_opts.uv_temperature_auto;
-        if(carbon_uv_auto_disabled)inner_opts.uv_temperature_auto=false;
+        // A shared NoSol snapshot may include C(L) for just one N row.
+        // Leave the catalog search enabled for the other compositions.
+        const bool carbon_uv_limit=transformed.carbon_model && inner_opts.uv_temperature_auto;
+        const bool mixed_carbon_uv=carbon_uv_limit && varying_elements &&
+            std::any_of(inner.composition_points.begin(),inner.composition_points.end(),[](const auto& row) {
+                return row.error.empty() && row.elements && (*row.elements)[*element_index("C")]==0;
+            });
+        if(carbon_uv_limit && !mixed_carbon_uv)inner_opts.uv_temperature_auto=false;
         external_budget.checkpoint();
         // A NoSol snapshot copies the gases unchanged. Keep their source
         // for completeness checks that rely on the built-in catalog.
@@ -5599,7 +5605,9 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
         auto out=execute_dos_pass(inner,inner_opts,plain_shock ? data : transformed.species,solvers,cancellation,checks,
                                   &liquids,shock_limits);
         out.options.uv_temperature_auto=opts.uv_temperature_auto;
-        if(carbon_uv_auto_disabled)out.warnings.push_back("NoSol C(L): автоматическое расширение диапазона V,U отключено; температуры вне 200–6000 K не проверены.");
+        if(carbon_uv_limit)out.warnings.push_back(mixed_carbon_uv ?
+            "NoSol C(L). В составах с углеродом автоматическое расширение диапазона V,U отключено. Для остальных составов действуют границы газовых данных." :
+            "NoSol C(L): автоматическое расширение диапазона V,U отключено; температуры вне 200–6000 K не проверены.");
         auto effective_del=std::move(out.job.exclusions);
         out.job=job;
         out.job.exclusions=std::move(effective_del);
@@ -7596,7 +7604,9 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
         }
         if(uv_auto && calculation_cancelled)uv_auto_cancelled=true;
         if(uv_auto && !has_nozzle && !calculation_cancelled && !missing_products && !point.error.empty() && prepared.error.empty() && prepared.elements) {
-            if(nosol_from_bas && liquid_source->nasa_points.count(i)) {
+            if(nosol_from_nasa && liquid_source->report->carbon_model && (*prepared.elements)[*element_index("C")]>0) {
+                point.warnings.push_back("NoSol C(L). Для этого состава автоматическое расширение диапазона V,U отключено.");
+            } else if(nosol_from_bas && liquid_source->nasa_points.count(i)) {
                 if(nasa_liquids && nasa_liquids->carbon_model)
                     point.warnings.push_back("NoSol C(L): автоматическое расширение диапазона V,U отключено.");
                 else if(nasa_liquids && nasa_constraints_checked) {

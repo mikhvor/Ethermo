@@ -7603,6 +7603,27 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     assert sparse["points"][1]["result"]==single["points"][0]["result"]
     for mode in ("Noion","Ion"):
         pair=f"<{mode}<NoSol>V=1,U=3000,"
+        # A carbon row in the same N series must not disable the Ar search.
+        reference=parsed(job(pair+"(100%Ar);"),3)["segment_analysis"]
+        assert reference["roots"]==1
+        # Independently solve U(T)=3 MJ/kg with NASA9 data, setting
+        # n(Ar+)=n(e-) and imposing the ionization equilibrium in Ion.
+        state,=(s["result"]["state"] for s in reference["points"][0]["segments"] if s["status"]=="root")
+        temp,pressure=(9674.29417,2020063.94) if mode=="Ion" else (10099.19406,2101966.84)
+        assert abs(state["temperature_K"]-temp)<.001 and abs(state["pressure_Pa"]-pressure)<.1
+        for n0,n1,argon in (("100,0","0,100",1),("0,100","100,0",0)):
+            for exclusion in ("",",DEL=K*C"):
+                source=pair+f"(N0%C),(N1%Ar),N0={n0},N1={n1}{exclusion};"
+                mixed=parsed(job(source),3)
+                assert mixed["status"]=="partial" and mixed["segment_analysis_range_origin"]=="catalog"
+                assert mixed["segment_analysis"]["roots"]==1
+                checked,=mixed["segment_analysis"]["points"]
+                assert checked["index"]==argon
+                assert checked["segments"]==reference["points"][0]["segments"]
+                assert any("C(L)" in msg for msg in mixed["points"][1-argon]["warnings"])
+                assert not any("C(L)" in msg for msg in mixed["points"][argon].get("warnings",[]))
+                limited=parsed(job(source,"--t-min","1000","--t-max","4000"),3)
+                assert limited["status"]=="failed" and "segment_analysis" not in limited
         bounds=("--t-min","1000","--t-max","1800")
         series=parsed(job(pair+"(N0%K),(N9%Na),N0=20,50,N9=80,50;",*bounds),0)
         assert len(series["points"])==2 and series["no_sol"]["minimum_K"]==1000
