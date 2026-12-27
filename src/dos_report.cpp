@@ -2211,6 +2211,18 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                                                chamber.temperature_K,chamber.temperature_K,active_budget,true);
                 if(overlay_path && condensed_chamber)
                     throw std::runtime_error("Сопло Incomp END. В камере образуется конденсат.");
+                // An equilibrium pressure probe can be colder than every
+                // requested exit. Solve for a provisional gas path and
+                // reselect all phases along each section before publishing it.
+                const bool check_overlay=overlay_path && automatic && !job.frozen_nozzle &&
+                    !gas_only_feed(selection,free_elements,*active_budget);
+                if(check_overlay) {
+                    auto& names=inlet.candidates;
+                    names.erase(std::remove_if(names.begin(),names.end(),[&](const auto& name){
+                        return find_species(data,name).condensed;
+                    }),names.end());
+                    search.mode_label="Сопло Incomp END";
+                }
                 const bool split_nasa_6000=!job.frozen_nozzle && !table_nozzle && !condensed_chamber &&
                     nozzle_nasa_6000_join(inlet,data,nozzle_minimum,nozzle_maximum);
                 std::string fit_limit;
@@ -2250,7 +2262,7 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                 }
             try {
                 std::string barrier;
-                if(automatic && (!job.hp || nasa_inverse_path) && !check_path && nozzle_minimum<chamber.temperature_K &&
+                if(automatic && (!job.hp || nasa_inverse_path) && !check_path && !check_overlay && nozzle_minimum<chamber.temperature_K &&
                    (nasa_path || (!condensed_areas && !segmented_pa))) {
                     try {check_candidates(nozzle_minimum,chamber.temperature_K);}
                     catch(const PartialCoverageError& error) {
@@ -2288,7 +2300,9 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                         validate_table_nozzle_data(data,free_elements,inlet.fixed_species,result.excluded_species,lower_K,nozzle_maximum,active_budget,overlay_path);
                     // solve_areas checks the continuous part of the catalog
                     // connected to this chamber, including the fixed gases.
-                    if(condensed_areas)return;
+                    // validate_table_nozzle_data covered every compatible
+                    // gas above. A condensate need only cover its own band.
+                    if(condensed_areas || check_overlay)return;
                     if(automatic)check_candidates(lower_K,job.hp && !overlay_path && !nasa_inverse_path ? opts.t_max : chamber.temperature_K);
                     for(const auto& name:products) {
                         active_budget->checkpoint();
@@ -2567,7 +2581,15 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                         request.refine_temperature_edge=!default_range || minimum_K!=opts.t_min;
                         request.split_nasa_6000=split_nasa_6000;
                         try {
-                            return solve_nozzle_areas(request,ratios,data,&gaps,condensed_areas?&path:nullptr);
+                            NozzleAreaPathCheck verify;
+                            if(check_overlay)verify=[&](const NozzleResult& state,bool throat) {
+                                try {
+                                    path.check_gas_path(request,state,data,select_interval,false,throat);
+                                } catch(const FrozenPathCondensate& e) {
+                                    throw NozzlePhaseLimit(e.what());
+                                }
+                            };
+                            return solve_nozzle_areas(request,ratios,data,&gaps,condensed_areas?&path:nullptr,verify);
                         } catch(const NozzleThroatScanMiss& error) {
                             if(!limit.empty())throw std::runtime_error(limit+" Не удалось подтвердить горло до этой границы.");
                             if(condensed_areas && default_range && minimum_K==opts.t_min)
@@ -2637,6 +2659,8 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                         if(!condensed_chamber)search.warn("FOTH/DOTH. Частичный результат для газовой камеры с возможной конденсацией. Объём учитывает только газ. Фазы движутся вместе. Балансы и фазы проверены в отдельных точках пути до горла и выхода. Между пробами равновесие не проверено.");
                         else search.warn("FOTH/DOTH. Частичный результат для равновесного сопла с конденсатом. Объём учитывает только газ. Фазы движутся вместе. От камеры до горла и выхода проверены активные фазы и балансы в отдельных точках. Между пробами равновесие не проверено.");
                     }
+                    if(check_overlay)
+                        search.warn("Сопло Incomp END. Наличие конденсата проверено в пробах давления до горла и каждого выхода. Между пробами равновесие не проверено.");
                     throat=std::move(areas.throat);
                     std::size_t ratio_index=0,section_index=0;
                     for(const auto& ratio:ratio_conditions) {
@@ -2811,10 +2835,17 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                         catch(const PSEntropyBelowRange&) {if(!can_retry)throw;retry_cold();}
                     }
                     active_budget->checkpoint();
-                    if(overlay_path && !job.frozen_nozzle && !gas_only_feed(selection,free_elements,*active_budget)) {
+                    if(check_overlay) {
                         const auto& state=sections.back().state;
                         NozzleRequest path{inlet,0,pa_minimum,nozzle_maximum,1.,active_budget};
-                        search.check_gas_path(path,state,data,select_interval,false,!pressure);
+                        try {
+                            search.check_gas_path(path,state,data,select_interval,false,!pressure);
+                        } catch(const FrozenPathCondensate& e) {
+                            if(nozzle_conditions.size()==1)throw;
+                            sections.pop_back();
+                            record_pa_gap(point,requested_pressures,e.what());
+                            continue;
+                        }
                         search.warn("Сопло Incomp END. Наличие конденсата проверено в пробах давления. Между пробами равновесие не проверено.");
                     }
                     if(sequential) {
@@ -2826,7 +2857,7 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
 #endif
                     }
                 }
-                if(segmented_pa && !point.error.empty() && point.nozzle_sections.empty())
+                if((segmented_pa || check_overlay) && !point.error.empty() && point.nozzle_sections.empty())
                     throw std::runtime_error(point.error);
                 if(job.frozen_nozzle && default_range && table_nozzle) {
                     double minimum=chamber.temperature_K;

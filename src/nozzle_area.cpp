@@ -122,7 +122,7 @@ NozzleAreaResult calculate(const NozzleRequest& req,const NozzleThroatResult& th
 }
 }
 NozzleAreaResult solve_nozzle_area_with_evaluator(const NozzleRequest& r,const NozzleThroatResult& t,double a,const std::function<NozzleResult(double)>& e){return calculate(r,t,a,e);}
-NozzleAreasResult solve_nozzle_areas(const NozzleRequest& original,const std::vector<double>& ratios,const std::vector<Species>& data,std::vector<NozzleAreaGap>* gaps,FrozenSearch* condensed){
+NozzleAreasResult solve_nozzle_areas(const NozzleRequest& original,const std::vector<double>& ratios,const std::vector<Species>& data,std::vector<NozzleAreaGap>* gaps,FrozenSearch* condensed,const NozzleAreaPathCheck& check_path){
  CalculationBudget local(CalculationBudget::Clock::now()+std::chrono::seconds(5));
  if(original.budget&&original.chamber.budget&&original.budget!=original.chamber.budget)throw std::runtime_error("Conflicting area budgets");
  auto r=original;r.budget=original.budget?original.budget:(original.chamber.budget?original.chamber.budget:&local);r.chamber.budget=r.budget;
@@ -130,6 +130,7 @@ NozzleAreasResult solve_nozzle_areas(const NozzleRequest& original,const std::ve
  if(condensed)r.maximum_K=std::min(r.maximum_K,r.chamber.temperature_K);
  auto throat=condensed ? solve_nozzle_condensed_throat(r,data,condensed) : solve_nozzle_throat(r,data);
  if(condensed)verify_condensed_section_path(r.chamber,throat.state,data,condensed->mode_label,*condensed);
+ if(check_path)check_path(throat.state,true);
  // Only verified pressure probes can be reused across ratios of the
  // same chamber. A failure, bounds retry or new feed starts a new path.
  std::map<double,NozzleResult> cache;
@@ -147,6 +148,7 @@ NozzleAreasResult solve_nozzle_areas(const NozzleRequest& original,const std::ve
  solve_nozzle_targets(ratios,gaps,[&](double ratio){
   auto area=calculate(r,throat,ratio,evaluate);
   if(condensed && ratio!=1)verify_condensed_section_path(r.chamber,area.state,data,condensed->mode_label,*condensed);
+  if(check_path && ratio!=1)check_path(area.state,false);
   sections.push_back(std::move(area));
  });
  return {std::move(throat),std::move(sections)};

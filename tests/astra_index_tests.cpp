@@ -1588,8 +1588,49 @@ void check_incomp_tables(const std::filesystem::path& path={}) {
             }
         }
     }
+    // Artificial fits put a phase change below the chamber. A cold
+    // requested section cannot suppress a verified warmer one, in either
+    // order. A failed throat must not be used to calculate area ratios.
+    const auto overlay_path=[&](const std::string& control,int offset) {
+        return run("<Noion<Incomp>P=.2,T=2000,"+control+",[He]=1,[Ar]=1;\n"
+                   "He,300,6000,45,5,0,0,0,0,0,0;\nAr,300,6000,45,5,0,0,0,0,0,0;\n"
+                   "K*Ar,300,6000,27,5,0,0,0,0,0,"+std::to_string(offset)+";\nEND");
+    };
+    for(bool reverse:{false,true}) {
+        const auto mixed=overlay_path(reverse?"PA=.15,.05":"PA=.05,.15",-30000);
+        const auto& point=mixed.points.at(0);
+        const auto warm=reverse?0:1;
+        check(mixed.status=="partial" && point.nozzle_sections.size()==1 &&
+              point.nozzle_section_indices.at(warm)==0 && !point.nozzle_section_indices.at(1-warm) &&
+              point.nozzle_condition_errors.at(1-warm).find("Ar(c)")!=std::string::npos &&
+              std::abs(point.nozzle_sections[0].state.exit.tp_result.temperature_K-1783.92)<.02,
+              "Incomp PA lost a warm exit or admitted a path with condensate");
+    }
+    const auto blocked=overlay_path("FOTH=1.01,2",-30000);
+    check(blocked.points.at(0).nozzle_sections.empty() &&
+          blocked.points.at(0).error.find("Ar(c)")!=std::string::npos,
+          "Incomp area search admitted a condensing throat");
+    for(const auto* control:{"FOTH=1.01,2,1.05","DOTH=1.01,1.5,1.02"}) {
+        const auto mixed=overlay_path(control,-25000);
+        const auto& point=mixed.points.at(0);
+        check(mixed.status=="partial" && point.nozzle_sections.size()==2 &&
+              point.nozzle_section_indices.at(0)==0 && !point.nozzle_section_indices.at(1) &&
+              point.nozzle_section_indices.at(2)==1 &&
+              point.nozzle_condition_errors.at(1).find("Ar(c)")!=std::string::npos,
+              "Incomp must verify phases for each area target");
+    }
     if(!path.empty()) {
         const std::string tail=",[He]=1,[H]=2,[O]=1;\nHe,200,6000,45,5,0,0,0,0,0,0;\nEND";
+        const std::string sodium=",(79%Ar),(20%Na),(1%He);\nHe,200,6000,45,5,0,0,0,0,0,0;\nEND";
+        for(const auto& item:std::vector<std::pair<std::string,double>>{
+            {"PA=.1",1519.779},{"PA=.03",973.637},{"PA=KP",1506.676},{"FOTH=1.1",1225.158},{"DOTH=1.1",1106.738}}) {
+            const auto checked=run("<Noion<Incomp>P=.2,T=2000,"+item.first+sodium);
+            const auto& point=checked.points.at(0);
+            check(point.incomp_bas && point.nozzle_sections.size()==1 &&
+                  std::abs(point.nozzle_sections[0].state.exit.tp_result.temperature_K-item.second)<.03 &&
+                  warned(point,"Между пробами равновесие не проверено"),
+                  "a cold trial outside the selected Incomp path blocked a gas section");
+        }
         const auto report=run("<Noion<Incomp>P=.2,T=2000,PA=.1"+tail);
         const auto& p=report.points.at(0);
         check(p.incomp_bas && p.nozzle_sections.size()==1 &&

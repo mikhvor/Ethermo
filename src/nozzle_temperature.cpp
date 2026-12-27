@@ -218,6 +218,7 @@ void FrozenSearch::check_gas_path(NozzleRequest path,const NozzleResult& throat,
     struct DownstreamCondensate final : std::runtime_error {using std::runtime_error::runtime_error;};
     if(!path.budget || !select)throw std::runtime_error("Missing frozen throat verification context");
     const auto& exit=throat.exit.tp_result;
+    const std::string mode=mode_label;
     const auto verify=[&](const Result& gas) {
         path.budget->checkpoint();
         auto q=path.chamber;
@@ -228,8 +229,11 @@ void FrozenSearch::check_gas_path(NozzleRequest path,const NozzleResult& throat,
         for(const auto& item:full.amounts)
             if(item.condensed && (item.moles>0 || item.trace)) {
                 const auto phase=item.name+" при "+std::to_string(q.temperature_K)+" К. Газовое решение отклонено.";
-                if(q.pressure_Pa<exit.pressure_Pa)
-                    throw DownstreamCondensate("Frex. В пробе скорости звука за горлом образуется "+phase);
+                if(q.pressure_Pa<exit.pressure_Pa) {
+                    const auto message=mode+". В пробе скорости звука за горлом образуется "+phase;
+                    if(!frozen_sound)throw FrozenPathCondensate(message);
+                    throw DownstreamCondensate(message);
+                }
                 const auto& row=find_species(data,item.name);
                 const double t=q.temperature_K;
                 if(frozen_sound && ((t<throat.chamber.temperature_K &&
@@ -240,7 +244,8 @@ void FrozenSearch::check_gas_path(NozzleRequest path,const NozzleResult& throat,
                          <<" К количество конденсата ненулевое. Путь от камеры до горла не подтверждён.";
                     throw std::runtime_error(error.str());
                 }
-                throw FrozenPathCondensate("Frex. В горле или на пути к нему образуется "+phase);
+                throw FrozenPathCondensate(mode+(check_sound ? ". В горле или на пути к нему образуется " :
+                                                ". На пути к выходу образуется ")+phase);
             }
         for(const auto& item:full.amounts) {
             if(item.condensed)continue;
@@ -248,7 +253,7 @@ void FrozenSearch::check_gas_path(NozzleRequest path,const NozzleResult& throat,
                 [&](const auto& a){return a.name==item.name;});
             if(match==gas.amounts.end() || match->trace!=item.trace ||
                !frozen_throat_amounts_match_for_test(item.moles,match->moles))
-                throw std::runtime_error("Frex. Проверка фаз изменила количество "+item.name+".");
+                throw std::runtime_error(mode+". Проверка фаз изменила количество "+item.name+".");
         }
         verify_nozzle_equilibrium(full,q,data,path.budget);
         const auto same=[](double a,double b) {
@@ -256,7 +261,7 @@ void FrozenSearch::check_gas_path(NozzleRequest path,const NozzleResult& throat,
         };
         if(!same(full.properties.enthalpy_J,gas.properties.enthalpy_J) ||
            !same(full.properties.entropy_J_per_K,gas.properties.entropy_J_per_K))
-            throw std::runtime_error("Frex. После проверки фаз не совпадают энтальпия или энтропия.");
+            throw std::runtime_error(mode+". После проверки фаз не совпадают энтальпия или энтропия.");
     };
     verify(throat.chamber);
     if(!frozen_sound)verify(exit);
