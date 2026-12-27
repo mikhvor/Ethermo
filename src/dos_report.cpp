@@ -1345,8 +1345,9 @@ void resolve_dos_species(const DosJob& job,const std::vector<Species>& data,DosR
     }
 }
 // Both catalogs have independently checked atoms, order, charge and
-// gas/condensate against the same DEL entry. Ignore only the phase suffix.
-bool same_condensate_exclusion(const DosExclusion& entry,const std::string& from,const std::string& to) {
+// gas/condensate against the same DEL or FIX entry. Ignore only the phase suffix.
+template<class Entry>
+bool same_condensate_constraint(const Entry& entry,const std::string& from,const std::string& to) {
     return entry.condensed && !entry.charge && !entry.electron &&
            catalog_formula_matches(to,true,0,formula_spelling(from.substr(0,from.find('('))));
 }
@@ -5792,7 +5793,15 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                     if(!row.error.empty())continue;
                     try {
                         auto selected=snapshot(*row.elements);
-                        for(auto& sp:selected.species)products.try_emplace(sp.name,std::move(sp));
+                        for(auto& sp:selected.species) {
+                            auto [found,inserted]=products.try_emplace(sp.name,std::move(sp));
+                            // A carbon-free row can use a colder continuation
+                            // of the same liquid than an earlier C(L) row.
+                            if(!inserted && !sp.intervals.empty() &&
+                               sp.intervals.front().origin==IntervalOrigin::nosol_constant_cp_extension &&
+                               sp.intervals.front().minimum_K<found->second.intervals.front().minimum_K)
+                                found->second=std::move(sp);
+                        }
                         merge_nosol_info(transformed,selected);
                     } catch(const NoSolDataError& error) {
                         if(error.kind==NoSolDataErrorKind::malformed_catalog || error.kind==NoSolDataErrorKind::invalid_input)throw;
@@ -6499,6 +6508,9 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
             }
             const auto local_ions=ion_bas ? select_ion_bas_point(*ion_bas,free_elements,t,point,result) : std::vector<Species>{};
             std::vector<Species> nasa_selection;
+            // Direct Incomp selection copies the base rows, including their
+            // original NASA phase names. Apply this point's DEL to those names.
+            std::vector<std::string> overlay_removed;
             if (astra_series && !inverse_table && (!table_flow || per_flow) && point.catalog!=DosPoint::Catalog::nasa) {
                 // A fixed product may use different spelling on the fallback
                 // catalog. Keep the resolved point identities through select().
@@ -6521,7 +6533,8 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                         if(table_del || !job.fixed_species.empty()) {
                             auto& fallback=overlay_fallback.emplace();
                             const BasFallback bas{&*prepared.elements,table_del_identities};
-                            resolve_dos_species(job,nasa_overlay->identities(),fallback,active_selection_budget,
+                            const auto fallback_rows=nasa_overlay->identities();
+                            resolve_dos_species(job,fallback_rows,fallback,active_selection_budget,
                                                 table_del_identities.empty() ? nullptr : &bas);
                             // Both lookups validated the same formula, atom order, charge
                             // and phase. A gas can have a padded index (Xe02), and NASA
@@ -6533,19 +6546,28 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                                 const auto& to=fallback.excluded_species[j];
                                 if(from==to || nasa_overlay->candidate_name(from)==to)continue;
                                 const auto& entry=job.exclusions.at(j);
-                                same_del=same_condensate_exclusion(entry,from,to) ||
+                                same_del=same_condensate_constraint(entry,from,to) ||
                                          (!entry.condensed && !entry.charge && !entry.electron &&
                                           formula_spelling(from)==formula_spelling(to));
                             }
-                            const bool same_fix=std::equal(result.fixed_species.begin(),result.fixed_species.end(),
-                                fallback.fixed_species.begin(),fallback.fixed_species.end(),[&](const auto& from,const auto& to) {
-                                    return from.second==to.second && nasa_overlay->candidate_name(from.first)==to.first;
-                                });
+                            bool same_fix=fallback.fixed_species.size()==result.fixed_species.size();
+                            for(size_t j=0;same_fix && j<result.fixed_species.size();++j) {
+                                const auto& from=result.fixed_species[j];
+                                const auto& to=fallback.fixed_species[j];
+                                same_fix=from.second==to.second && (nasa_overlay->candidate_name(from.first)==to.first ||
+                                    (!table_flow && !has_mx && same_condensate_constraint(job.fixed_species.at(j),from.first,to.first)));
+                            }
                             if(!same_del || !same_fix)
                                 throw std::runtime_error("Incomp: при переходе на NASA изменились имена DEL или FIX.");
-                            if(fallback.fixed_species!=result.fixed_species)point.fixed_species=fallback.fixed_species;
+                            if(!table_flow && !has_mx && !fallback.fixed_species.empty() && !fallback.condensed_phases.empty()) {
+                                fallback.job.fixed_species=job.fixed_species;
+                                select_fixed_phases(point,fallback,fallback_rows,t,t);
+                            }
+                            if(point.fixed_species.empty() && fallback.fixed_species!=result.fixed_species)
+                                point.fixed_species=fallback.fixed_species;
                             point.warnings.insert(point.warnings.end(),fallback.warnings.begin(),fallback.warnings.end());
-                            nasa_overlay->exclude(expanded_exclusions(fallback));
+                            overlay_removed=expanded_exclusions(fallback);
+                            nasa_overlay->exclude(overlay_removed);
                         }
                     }
                 }
@@ -6570,7 +6592,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                         // Cache fits, not exclusions. DEL=K*C retains the BAS name
                         // C(c) on a carbon-free row but needs C(gr) on the next.
                         if(overlay_fallback) {
-                            nasa_removed=expanded_exclusions(*overlay_fallback);
+                            nasa_removed=std::move(overlay_removed);
                             if(job.shock)active_shock_exclusions(*nasa_removed,flow_fallback_data);
                         }
                         if(filter_catalog)nasa_selection=filtered_catalog(flow_fallback_data,
@@ -6605,7 +6627,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                 for(size_t j=0;matched && j<original.size();++j)
                     if(original[j]!=alternate[j])
                         matched=automatic && j<job.exclusions.size() &&
-                                same_condensate_exclusion(job.exclusions[j],original[j],alternate[j]);
+                                same_condensate_constraint(job.exclusions[j],original[j],alternate[j]);
                 if(!matched || fallback.fixed_species!=result.fixed_species)
                     throw std::runtime_error("DEL/FIX: имена веществ в ASTRA.BAS и NASA различаются. Расчёт точки остановлен.");
                 if(alternate!=original || !fallback.condensed_phases.empty()) {
@@ -6653,7 +6675,8 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
             }
             const auto& point_fixed=point.fixed_species.empty()?result.fixed_species:point.fixed_species;
             const bool alternate_flow=per_flow && nasa_overlay && !point.incomp_bas;
-            const auto& point_removed=nasa_removed ? *nasa_removed : removed;
+            const auto& point_removed=nasa_removed ? *nasa_removed :
+                                      !overlay_removed.empty() ? overlay_removed : removed;
             const auto& point_data=alternate_flow ? flow_fallback_data : nasa_liquids ? nasa_liquids->species :
                 use_nasa ? equilibrium_nasa : local_ions.empty() ? data : local_ions;
             const auto& point_ws_exclusions=alternate_flow ? point_removed : ws_exclusions;
@@ -6810,7 +6833,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                         : ws_auto ? automatic_ws_gas_candidates(free_elements,lo,hi,job.ionized,point_selection,point_ws_exclusions,active_selection_budget,point_data,point_fixed)
                         : job.ionized && !electron_only ? automatic_ion_candidates(free_elements,lo,hi,point_selection,point_removed,active_selection_budget,complete_catalog,point_fixed)
                         : automatic_candidates(free_elements,lo,hi,false,point_selection,active_selection_budget);
-                    exclude_candidates(point.candidates,alternate_flow?point_removed:removed,has_fixed_phases);
+                    exclude_candidates(point.candidates,point_removed,has_fixed_phases);
                 } catch(const PartialCoverageError&) {
                     if(!segmented_chamber)throw;
                     split_chamber=true;

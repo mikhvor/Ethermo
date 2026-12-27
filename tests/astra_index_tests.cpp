@@ -2280,6 +2280,49 @@ void check_incomp_tables(const std::filesystem::path& path={}) {
         check(grid.points.size()==2 && grid.points[1].output && warned(grid.points[1],"экстраполяц"),
               "FIX Ni must use the free nickel in each composition");
     }
+    for(const std::string axis:{"P=.1","V=1"}) {
+        const auto boundary=run("<Noion<Incomp>"+axis+
+            ",T=371,371.01,372,(98%Ar),(2%Na),FIX=K*Na-.01,DEL=Na2;\nAr,300,6000,40,5,0,0,0,0,0,0;\nEND");
+        const auto& middle=boundary.points.at(1);
+        check(boundary.points.size()==3 && !middle.incomp_bas && !middle.output &&
+              middle.error.find("ambiguous at the phase boundary")!=std::string::npos,
+              "Incomp chose one of two NASA phases for a fixed condensate");
+        for(size_t i:{0u,2u}) {
+            const auto& point=boundary.points.at(i);
+            check(point.incomp_bas && amount(direct_state(point),"Na(c)")==.01 &&
+                  std::find(point.candidates.begin(),point.candidates.end(),"Na2")==point.candidates.end(),
+                  "ambiguous NASA boundary changed neighboring BAS points");
+        }
+    }
+    // A Li(c) gap switches one point to NASA while Na(L) is active.
+    // The total inventory is the same, but the BAS name is Na(c).
+    for(const std::string axis:{"P=.1","V=1"})for(const bool fixed:{false,true}) {
+        const auto prefix="<Noion<Incomp>"+axis+",T=";
+        const std::string constraint=fixed ? "FIX=K*Na-.01" : "DEL=K*Na";
+        const std::string tail=","+constraint+";\nLi,300,6000,40,5,0,0,0,0,0,0;\nEND";
+        const auto solo=run(prefix+"453.69,(98%Ar),(1%Na),(1%Li)"+tail);
+        const auto series=run(prefix+"453.68,453.69,453.70,(98%Ar),(1%Na),(N0%Li),N0=0,1,0"+tail);
+        check(series.points.size()==9,"Incomp lost a composition or temperature");
+        for(size_t i=0;i<series.points.size();++i) {
+            const auto& pt=series.points[i];
+            const auto& state=direct_state(pt);
+            check(pt.incomp_bas==(i!=4),"Incomp changed base for an unrelated point");
+            if(i==4) {
+                check(warned(pt,"NASA") && pt.candidates==solo.points.front().candidates &&
+                      state.properties.enthalpy_J==direct_state(solo.points.front()).properties.enthalpy_J,
+                      "Incomp ignored a condensed constraint in NASA");
+                if(fixed)check(pt.fixed_species.size()==1 && pt.fixed_species[0].first=="Na(L)",
+                               "missing active NASA phase in FIX report");
+            }
+            unsigned count=0;
+            for(const auto& item:state.amounts)if(item.name=="Na(c)" || item.name=="Na(L)" || item.name=="Na(cr)") {
+                check(fixed && item.moles==.01 && item.name==(i==4?"Na(L)":"Na(c)"),
+                      "unexpected sodium phase in Incomp result");
+                ++count;
+            }
+            check(count==(fixed?1u:0u),"Incomp lost the fixed sodium phase");
+        }
+    }
     // Li(c) has a gap at 453.69 K. It cannot form after all Li was
     // fixed as a gas, but a positive balance or FIX of Li(c) needs the fit.
     for(const std::string mode:{"Ion","Noion"})for(const std::string axis:{"P=.1","V=1"}) {

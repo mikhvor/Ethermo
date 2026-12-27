@@ -7764,6 +7764,21 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
                     assert all(s in hot["error"] for s in ("C(L)","6500","200–6000"))
                 else:
                     assert hot["status"]=="ok" and "C(L)" not in hot["candidates"]
+    # A row containing C needs the liquid model only from 1000 K.
+    # The next row has no carbon and still needs the extension to 199 K.
+    for metal in ("Na", "K"):
+        prefix = "<Noion<NoSol>P=.1,T=199,1000,"
+        single = parsed(job(prefix + f"(100%{metal});"), 0)["points"]
+        assert single[0]["candidates"] == [metal + "(L)"]
+        for values, offset in (("20,0,N1=80,100", 2), ("0,20,N1=100,80", 0)):
+            grid = parsed(job(prefix + f"(N0%C),(N1%{metal}),N0={values};"), 3)
+            ext = next(x for x in grid["no_sol"]["extrapolations"] if x["liquid"] == metal + "(L)")
+            assert ext["extrapolated_minimum_K"] == 199
+            assert len(grid["points"]) == 4 and "C(L)" in grid["points"][2-offset]["error"]
+            for i, ref in enumerate(single):
+                point = grid["points"][offset+i]
+                assert point["status"] == "ok" and point["candidates"] == ref["candidates"]
+                assert point["result"] == ref["result"]
     endpoints = parsed(job("<Noion<NoSol>P=.1,T=199,200,6000,6001,(20%C),(80%Ar);"),3)["points"]
     assert [pt["status"] for pt in endpoints]==["error","ok","ok","error"]
     assert all("C(L)" in endpoints[i]["error"] for i in (0,3))
