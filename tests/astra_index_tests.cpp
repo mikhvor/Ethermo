@@ -6577,6 +6577,21 @@ void check_shock_bas(const std::filesystem::path& path) {
             std::abs(p.shock_result->tp_result.temperature_K-temperature)<.02;
     };
     const auto prefix=std::string("<Noion<Shock>P=.1,I=600,V=2.5,");
+    const auto sodium=prefix+"WS=500,(100%Na),FIX=Na-1,DEL=Na2;";
+    DosOptions limited;
+    limited.temperature_bounds_explicit=true;
+    limited.t_min=650;limited.t_max=700;
+    for(const auto& options:{DosOptions{},limited}) {
+        const auto report=run(sodium,options);
+        const auto& point=report.points.at(0);
+        check(point.catalog==Catalog::bas && point.partial_shock && matches(point,687.704) &&
+              amount(point.shock_result->tp_result,"Na")==1 &&
+              std::abs(amount(point.shock_result->tp_result,"Na(c)")-42.49761)<1e-5 &&
+              std::abs(point.shock_result->hugoniot_residual_J_kg)<.01,
+              "WS lost the condensate with all gas prescribed by FIX");
+    }
+    limited.t_min=720;limited.t_max=850;
+    check(!run(sodium,limited).points.at(0).shock_result,"WS escaped explicit bounds with only fixed gas");
     for(bool ws:{true,false}) {
         const auto condition=std::string(ws?"WS=500":"PS=.3");
         for(const auto* mode:{"Noion","Ion"}) {

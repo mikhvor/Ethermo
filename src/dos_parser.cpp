@@ -576,7 +576,10 @@ DosFuelPoint calculate_dos_fuel_point(const DosFuelComponent& fuel,const DosFuel
 
 std::vector<std::string> dos_default_candidates() {return {"O2","H2","H2O","H","O","OH","CO","CO2","CH4","N2","N","NO","NO2","NH3"};}
 
-static std::vector<std::string> select_candidates(const ElementVector& atoms, double lo, double hi, bool gas_only, const std::vector<Species>& data, bool ionized, const CalculationBudget* budget=nullptr, bool strict_gas_coverage=false,const std::vector<std::string>* excluded=nullptr,const std::vector<std::string>* segmented_gases=nullptr) {
+static std::vector<std::string> select_candidates(const ElementVector& atoms, double lo, double hi, bool gas_only, const std::vector<Species>& data, bool ionized, const CalculationBudget* budget=nullptr,
+        const std::vector<std::pair<std::string,double>>* ws_fixed=nullptr,
+        const std::vector<std::string>* excluded=nullptr,const std::vector<std::string>* segmented_gases=nullptr) {
+    const bool strict_gas_coverage=ws_fixed!=nullptr;
     const auto checkpoint=[&](){if(budget)budget->checkpoint();};checkpoint();
     std::vector<std::string> names;
     std::vector<const Species*> partial;
@@ -651,13 +654,17 @@ static std::vector<std::string> select_candidates(const ElementVector& atoms, do
         failure.interior_K.assign(boundaries.begin(),boundaries.end());
         throw failure;
     }
+    // The WS pressure can come entirely from FIX. The interval planner
+    // must still check whether the free atoms form stable condensates.
+    if(names.empty() && ws_fixed && !ws_fixed->empty())
+        throw PartialCoverageError("Shock WS. Помимо газов FIX нет свободных газов на всём интервале. См. результаты проверки конденсатов по участкам.");
     if(names.empty()) throw std::runtime_error("No compatible species with data across the temperature range");
     return names;
 }
 
 std::vector<std::string> mx_interval_union(const ElementVector& atoms,double lo,double hi,bool ionized,
         const std::vector<Species>& data,const std::vector<std::string>& gases,const CalculationBudget* budget) {
-    return select_candidates(atoms,lo,hi,false,data,ionized,budget,false,nullptr,&gases);
+    return select_candidates(atoms,lo,hi,false,data,ionized,budget,nullptr,nullptr,&gases);
 }
 
 std::vector<std::string> automatic_candidates(const ElementVector& atoms, double lo, double hi, bool gas_only, const std::vector<Species>& data,const CalculationBudget* budget) {
@@ -811,7 +818,7 @@ std::vector<std::string> automatic_ion_candidates(const ElementVector& atoms, do
     return names;
 }
 std::vector<std::string> automatic_ws_gas_candidates(const ElementVector& atoms,double lo,double hi,bool ionized,const std::vector<Species>& data,const std::vector<std::string>& excluded,const CalculationBudget* budget,const std::vector<Species>& complete_catalog,const std::vector<std::pair<std::string,double>>& fixed_species) {
-    auto names=select_candidates(atoms,lo,hi,true,data,ionized,budget,true,&excluded);
+    auto names=select_candidates(atoms,lo,hi,true,data,ionized,budget,&fixed_species,&excluded);
     if(ionized) {
         validate_automatic_neutral_coverage(atoms,names,complete_catalog,excluded,fixed_species,budget,true);
         validate_ion_candidates(atoms,lo,names,data,true,excluded,budget,fixed_species);

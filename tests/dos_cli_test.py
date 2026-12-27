@@ -6937,6 +6937,29 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
         values={a["name"]:a["amount_mol"] for a in state["species"]}
         assert values["Na"]==.1 and abs(values["Na(L)"]-.76995216)<1e-7
         assert abs(state["element_residuals_mol"]["Na"])<1e-10
+    # FIX supplies all gas. Only condensed species are left for selection.
+    prefix="<Noion<Shock>P=.1,I=600,V=2.5,WS=500,"
+    for metal,expected in (("Na",687.67),("K",1055.79)):
+        source=prefix+f"(100%{metal}),FIX={metal}-1,DEL={metal}2;"
+        point=parsed(job(source),3)["points"][0]
+        assert point["status"]=="partial" and point["candidates"]==[metal+"(L)"]
+        result=point["result"]
+        state=result["tp_result"]
+        values={a["name"]:a["amount_mol"] for a in state["species"]}
+        assert values[metal]==1 and values[metal+"(L)"]>0
+        assert abs(state["element_residuals_mol"][metal])<1e-10
+        assert abs(state["temperature_K"]-expected)<.01
+        gas_volume=state["properties"]["ideal_gas_volume_m3"]
+        pressure=state["pressure_Pa"]
+        assert abs(pressure*gas_volume-8.31446261815324*state["temperature_K"])<1e-5
+        assert abs(math.sqrt((pressure-1e5)*(2.5-gas_volume))-500)<.001
+        assert abs(state["properties"]["enthalpy_J"]-6e5-.5*(pressure-1e5)*(2.5+gas_volume))<.01
+        assert any("Объём конденсата" in w for w in point["warnings"])
+    series=prefix+"(N0%Ar),(N1%C),N0=7.9896,3.9948,N1=92.0104,96.0052,FIX=Ar-1,DEL=C,C2,C3,C4,C5;"
+    bad,good=parsed(job(series),3)["points"]
+    assert "Ar. Остаток 1 моль/кг" in bad["error"] and "result" not in bad
+    assert good["status"]=="partial" and good["candidates"]==["C(gr)"]
+    assert abs(good["result"]["tp_result"]["temperature_K"]-865.95)<.01
     excessive=parsed(job("<Noion>P=.1,T=1000,(3.9948%Ar),(96.0052%He),FIX=Ar-1.000000000000001;"),3)
     assert "FIX exceeds" in excessive["points"][0]["error"]
     for axis in ("P=.1","V=1"):
