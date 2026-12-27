@@ -3146,8 +3146,9 @@ public:
     AstraPointCatalog(const std::vector<Species>& records, bool overlay, bool ionized, bool automatic_installed_overlay,
                       const CalculationBudget& budget, const std::string& local_source,const AstraBasIndex* index,
                       bool implicit_electron=false,const std::vector<Species>* overlay_base=nullptr,
-                      IncompFallbackNames* fallback=nullptr)
-        : rows_(records), overlay_(overlay), automatic_installed_overlay_(automatic_installed_overlay), budget_(budget),
+                      IncompFallbackNames* fallback=nullptr, bool direct_atomic_overlay=false)
+        : rows_(records), overlay_(overlay), automatic_installed_overlay_(automatic_installed_overlay),
+          direct_atomic_overlay_(overlay_base && !ionized && direct_atomic_overlay), budget_(budget),
           strict_source_(local_source.empty() ? "Inbibl" : local_source) {
         if(!overlay_ || !rows_.empty())
             groups_=group_astra_records(rows_, overlay_, [&]{ budget_.checkpoint(); },index);
@@ -3251,6 +3252,7 @@ public:
     // replacement need data from the underlying binary catalog.
     std::string missing_overlay_fit(const ElementVector& free,const DosResult& constraints,double lo,double hi,
             std::vector<std::string>* direct_warnings=nullptr) const {
+        if(lo==hi && can_extend_atomic_overlay(lo,free,constraints))return {};
         double nickel_limit=0;
         for(const auto& row:base_) {
             budget_.checkpoint();
@@ -3486,13 +3488,7 @@ public:
             } else if (extend_atomic && !group.active_row) {
                 group.active_row = group.rows.front();
                 extrapolated = true;
-                std::ostringstream warning;
-                warning.imbue(std::locale::classic());
-                warning << std::setprecision(12) << "ASTRA.BAS: " << name << " при T=" << temperature
-                        << " K — экстраполяция ниже исходной границы "
-                        << rows_[*group.active_row].intervals.front().minimum_K
-                        << " K с постоянной теплоёмкостью. Учтена только газовая фаза.";
-                warnings.push_back(warning.str());
+                warn_atomic_extension(rows_[*group.active_row],temperature,warnings);
             } else if (overlay_ && !group.original && !group.active_row && bas_condensates_.count(name)) {
                 // A BAS replacement without a NASA counterpart is not
                 // a new substance. Never extend its fit outside the table.
@@ -3523,6 +3519,18 @@ public:
             }
         }
         data = base_;
+        if (constraints && can_extend_atomic_overlay(temperature,composition,*constraints)) {
+            for (auto& row : data) {
+                if (!bas_row_needed(row,composition,*constraints) || temperature >= row.intervals.front().minimum_K) continue;
+                if (std::any_of(groups_.begin(),groups_.end(),[&](const auto& g) {
+                        return g.original && g.name==row.name && g.active_row;
+                    })) continue;
+                warn_atomic_extension(row,temperature,warnings);
+                auto& fit = row.intervals.front();
+                fit.minimum_K = fit.maximum_K = temperature;
+                validate_astra_properties(row,temperature);
+            }
+        }
         for (const auto& group : groups_) {
             budget_.checkpoint();
             if (positions[group.rows.front()] == rows_.size()) continue;
@@ -3548,7 +3556,8 @@ public:
                 if(omit_nickel && name=="Ni(c)")continue;
                 throw AstraIntervalGap(astra_interval_gap_message(strict_source_,rows_,group,temperature));
             } else if (group.original) {
-                const auto& ranges = group.original->intervals;
+                const auto& original = data[slots_.at(group.original)];
+                const auto& ranges = original.intervals;
                 // missing_overlay_fit already verified the gas and ruled out
                 // a mandatory condensate before retaining this BAS point.
                 if(name=="Ni(c)" && group.original->reference=="local_astra_bas_unverified" &&
@@ -3566,7 +3575,7 @@ public:
                     for (auto index : group.rows) overlays[positions[index]].kind = "omitted";
                     warnings.push_back(name + " пропущен. При этой температуре нет термоданных ни в дополнении, ни в базе NASA.");
                 } else {
-                    (void)nasa_properties(*group.original, temperature);
+                    (void)nasa_properties(original, temperature);
                     if(group.original->charge && group.original->reference!="local_astra_bas_unverified" &&
                        group.original->reference!=astra_electron_reference && (candidates.empty() ||
                        std::find(candidates.begin(),candidates.end(),name)!=candidates.end()))
@@ -3605,6 +3614,44 @@ private:
         return !omitted_.empty() && omitted_[group.rows.front()];
     }
 
+    static bool atomic_bas_fit(const Species& row, double temperature) {
+        if (row.reference != "local_astra_bas_unverified" || row.intervals.size()!=1 ||
+            row.condensed || row.charge!=0 || row.synthetic ||
+            (row.name != "He" && row.name != "Ne" && row.name != "Ar" && row.name != "Kr")) return false;
+        const auto& range = row.intervals.front();
+        const auto& c = range.coefficients;
+        // NASA9 Cp/R has one constant term, c[2], and six temperature-dependent terms.
+        return c[2] > 0 && c[0] == 0 && c[1] == 0 && c[3] == 0 && c[4] == 0 &&
+               c[5] == 0 && c[6] == 0 && temperature <= range.maximum_K;
+    }
+
+    static void warn_atomic_extension(const Species& row, double temperature, std::vector<std::string>& warnings) {
+        std::ostringstream warning;
+        warning.imbue(std::locale::classic());
+        warning << std::setprecision(12) << "ASTRA.BAS: " << row.name << " при T=" << temperature
+                << " K — экстраполяция ниже исходной границы "
+                << row.intervals.front().minimum_K
+                << " K с постоянной теплоёмкостью. Учтена только газовая фаза.";
+        warnings.push_back(warning.str());
+    }
+
+    bool can_extend_atomic_overlay(double temperature, const ElementVector& free, const DosResult& constraints) const {
+        if (!direct_atomic_overlay_ || !(temperature > 0)) return false;
+        // Check the whole current composition. A new molecular species or
+        // a condensate cannot inherit the single-atom continuation.
+        for (const auto& group : groups_)
+            if (!group.original && bas_row_needed(group.name,rows_[group.rows.front()].atoms,free,constraints))
+                return false;
+        bool below = false;
+        for (const auto& row : base_) {
+            budget_.checkpoint();
+            if (!bas_row_needed(row,free,constraints)) continue;
+            if (!atomic_bas_fit(row,temperature)) return false;
+            below = below || temperature < row.intervals.front().minimum_K;
+        }
+        return below;
+    }
+
     bool can_extend_atomic_bas(double temperature, const ElementVector& composition,
                                const std::vector<std::size_t>& positions) const {
         if (overlay_ || strict_source_ != "ASTRA.BAS" || !(temperature > 0)) return false;
@@ -3613,18 +3660,12 @@ private:
         for (const auto& group : groups_) {
             const auto& row = rows_[group.rows.front()];
             if (positions[group.rows.front()]==rows_.size()) continue;
-            if (group.rows.size() != 1 || row.reference != "local_astra_bas_unverified" ||
-                (row.name != "He" && row.name != "Ne" && row.name != "Ar" && row.name != "Kr")) return false;
+            if (group.rows.size() != 1 || !atomic_bas_fit(row,temperature)) return false;
             // group_astra_records validates neutral gas identity, atom counts and the single source interval.
             const auto index = *element_index(row.name);
             if (covered[index]) return false;
             covered[index] = true;
-            const auto& range = row.intervals.front();
-            const auto& c = range.coefficients;
-            // NASA9 Cp/R has one constant term, c[2], and six temperature-dependent terms.
-            if (!(c[2] > 0) || c[0] != 0 || c[1] != 0 || c[3] != 0 || c[4] != 0 ||
-                c[5] != 0 || c[6] != 0 || temperature > range.maximum_K) return false;
-            below = below || temperature < range.minimum_K;
+            below = below || temperature < row.intervals.front().minimum_K;
         }
         for (std::size_t i=0; i<composition.size(); ++i)
             if (composition[i] > 0 && !covered[i]) return false;
@@ -3648,6 +3689,7 @@ private:
     const std::vector<Species>& rows_;
     bool overlay_;
     bool automatic_installed_overlay_;
+    bool direct_atomic_overlay_;
     bool fixed_nickel_vapor_=false;
     const CalculationBudget& budget_;
     const std::string strict_source_;
@@ -5361,7 +5403,8 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                 verify_dos_nosol_table(job,base ? *base : supplied_data,base ? "в ASTRA.BAS" : "в NASA");
             catalog.emplace(*user_snapshot,overlay,job.ionized,job.installed_astra_overlay && opts.candidates.empty(),
                             external_budget,job.local_astra_catalog_source,job.local_astra_index.get(),
-                            result.implicit_astra_electron,base,job.incomp_base ? &fallback_names : nullptr);
+                            result.implicit_astra_electron,base,job.incomp_base ? &fallback_names : nullptr,
+                            !inverse_table && !job.nosol_gas_overlay && ordinary_dos_mode(job));
         };
         DosResult overlay_constraints;
         auto single_free=job.elements;

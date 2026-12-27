@@ -1452,6 +1452,53 @@ def check_mx_carbon_join(invoke, bas, data, rows):
     bas.write_bytes(data)
 
 
+def check_cold_overlay(invoke, text):
+    # Outside the replacement the original BAS gas must match a plain
+    # run. Repeating the cold point catches mutation of the next fit.
+    he = "He,300,6000,45,5,0,0,0,0,0,1000;\n"
+    jobs = [f"<Noion>{axis},T=250,300,250,[He]=N0,[Ar]=1,N0=1,0,2;" for axis in ("P=.1", "V=1")]
+    controls = [invoke(job)["points"] for job in jobs]
+    text.write_text(he+"END", encoding="ascii")
+    for job, reference in zip(jobs, controls, strict=True):
+        inline = job.replace("<Noion>", "<Noion<Incomp>") + he + "END"
+        for source in (job, inline):
+            points = invoke(source)["points"]
+            assert len(points) == 9
+            for i, (p, ref) in enumerate(zip(points, reference, strict=True)):
+                assert p["status"] == "ok" and p["candidates"] == ref["candidates"]
+                if "He" in p["candidates"] or source == inline:
+                    assert p["incomp_base"] == "ASTRA.BAS"
+                if i % 3 == 1 and "He" in p["candidates"]:
+                    assert p["result"]["properties"]["enthalpy_J"] != ref["result"]["properties"]["enthalpy_J"]
+                else:
+                    same_state(p["result"], ref["result"])
+                extended = [w for w in p.get("warnings", []) if "экстраполяция ниже" in w]
+                assert len(extended) == (0 if i % 3 == 1 else len(p["candidates"]))
+
+        single = inline.replace("250,300,250,[He]=N0,[Ar]=1,N0=1,0,2", "250,[He]=1,[Ar]=1")
+        point, = invoke(single, "--candidates", "Ar,He")["points"]
+        assert point["incomp_base"] == "ASTRA.BAS"
+        same_state(point["result"], reference[0]["result"])
+        active, = invoke(single.replace("He,300,", "He,200,"))["points"]
+        assert active["incomp_base"] == "ASTRA.BAS"
+        extended, = [w for w in active["warnings"] if "экстраполяция ниже" in w]
+        assert "Ar" in extended and "He" not in extended
+        assert active["result"]["properties"]["enthalpy_J"] != point["result"]["properties"]["enthalpy_J"]
+
+        fixed = single.replace("[He]=1,[Ar]=1", "(3.9948%Ar),(96.0052%He),FIX=Ar-1")
+        point, = invoke(fixed)["points"]
+        assert point["incomp_base"] == "ASTRA.BAS"
+        assert {a["name"]: a["amount_mol"] for a in point["result"]["species"]}["Ar"] == 1
+        assert len([w for w in point["warnings"] if "экстраполяция ниже" in w]) == 2
+
+        for unsupported_job in (single.replace("[Ar]", "[Xe]"), single.replace("[Ar]", "[N]"),
+                                single.replace("<Noion", "<NoSol<Noion")):
+            unsupported, valid = invoke(unsupported_job.replace("T=250,", "T=250,300,"))["points"]
+            assert unsupported["status"] == "error" and valid["status"] == "ok"
+            assert unsupported["incomp_base"] == "NASA9_pinned"
+            assert not any("экстраполяция ниже" in w for w in unsupported["warnings"])
+
+
 def check_install(long_path=False):
     temp_root = Path(tempfile.gettempdir()).resolve()
     root = str(temp_root)
@@ -1859,6 +1906,7 @@ def check_install(long_path=False):
         # Installed and inline additions share the same base. Only the TXT
         # variant carries a separate file hash for the user's replacement.
         text.parent.mkdir()
+        check_cold_overlay(invoke, text)
         row = "N2,300,6000,50,12,0,0,0,0,0,7000;"
         text.write_text(row + "\nEND", encoding="ascii")
         nitrogen = manual_source.replace("<Noion>", "<Noion<Incomp>") + row
