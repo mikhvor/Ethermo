@@ -1684,6 +1684,33 @@ static void verify_two_axis_step(const std::vector<Species>& data) {
     const auto argon=parse_dos("<Noion<Step>P=.1,T=5231.52,256.16,6256.16,[Ar]=1;");
     check(argon.values==std::vector<double>({5231.52,5487.68,5743.84,6000,6256.16}),
           "decimal Step crossed the 6000 K ASTRA.BAS boundary for Ar");
+    const auto tiny=parse_dos("<Noion<Step>P=.1,I=7.02e-322,-2.7e-323,0,[Ar]=1;");
+    const auto increasing=parse_dos("<Noion<Step>P=.1,I=0,27e-324,702e-324,[Ar]=1;");
+    check(tiny.values.size()==27 && tiny.values.back()==0 &&
+          std::equal(tiny.values.begin(),tiny.values.end(),increasing.values.rbegin(),increasing.values.rend()),
+          "rounded subnormal increment changed the exact decimal Step count");
+    rejected("<Noion<Step>P=.1,I=0,8e-324,1.6008e-320,[Ar]=1;","subnormal Step hid the point limit");
+    rejected("<Noion<Step>P=.1,I=1.68e-320,-8e-324,0,[Ar]=1;","descending subnormal Step hid the point limit");
+    rejected("<Noion<Step>T=1200,P=1,1e-20,1.0000000000000001,[Ar]=1;","equal doubles hid 10000 exact steps");
+    rejected("<Noion<Step>T=1200,P=1.0000000000000001,-1e-20,1,[Ar]=1;","descending Step with equal doubles");
+    rejected("<Noion<Step>T=1200,P=1,1e-50,1.00000000000000010000000000000000000000000000000001,[Ar]=1;",
+             "wide exact Step count with a nonzero low block");
+    check(parse_dos("<Noion<Step>T=1200,P=1,3e-20,1.0000000000000001,[Ar]=1;").pressure_MPa==1,
+          "rounded non-integral Step with equal doubles");
+    const auto suffix=std::string(2030,'0')+"1";
+    const auto wide=parse_dos("<Noion<Step>T=1200,P=1.99999999999999968"+suffix+
+                              ",4.65e-16,2.00000000000000061"+suffix+",[Ar]=1;");
+    check(wide.values==std::vector<double>({1.99999999999999968,2.,2.00000000000000061}),
+          "extended decimal Step lost the distinct middle pressure");
+    // A one-digit change beyond 2000 places can decide a binary64 tie.
+    const std::string half="1.00000000000000011102230246251565404236316680908203125";
+    const auto plus=half+std::string(2000,'0')+"1";
+    for(const std::string sign:{"","-"}) {
+        const auto above=parse_dos("<Noion<Step>P=.1,I=0,"+sign+plus+","+sign+
+            "2.00000000000000022204460492503130808472633361816406250"+std::string(2000,'0')+"2,[Ar]=1;");
+        check(above.values.size()==3 && std::abs(above.values[1])==std::nextafter(1.,2.),
+              "extended decimal Step dropped the sign of a rounding remainder");
+    }
     const auto signed_energy=parse_dos("<Noion<Step>V=1,U=.3,-.1,-.2,[Ne]=1;");
     check(signed_energy.values==std::vector<double>({.3,.2,.1,0.,-.1,-.2}),
           "descending decimal Step lost the sign or exact zero");

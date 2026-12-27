@@ -1046,20 +1046,56 @@ struct DosStep {
     std::string axis;
     double start{}, increment{}, end{};
     bool technical_units{};
-    std::size_t exact_end{}; // Nonzero when start + n * increment equals end in decimal.
+    std::size_t exact_end{}; // Exact decimal step count, saturated at the point limit.
     int decimal_power{};
+    struct Tail { int carry{}; bool nonzero{}; };
+    std::vector<Tail> tails{};
     std::vector<std::pair<int,int>> digits{}; // Signed start and increment, least significant first.
 };
 
-// Cancellation can move the final value many ULPs away from a small
-// endpoint (10 - 999 * .01). Check the candidate index against the input
-// digits rather than increasing the tolerance for unrelated endpoints.
+constexpr long long step_radix=1'000'000'000;
+
+// Return zero for a fractional count. Any exact count beyond the point
+// limit only needs to be distinguished from a fractional one.
+static std::size_t decimal_step_count(std::vector<long long>& distance,std::vector<long long>& stride) {
+    constexpr auto base=step_radix;
+    while(!stride.empty() && !stride.back())stride.pop_back();
+    while(!distance.empty() && !distance.back())distance.pop_back();
+    if(stride.empty() || distance.size()<stride.size())return 0;
+
+    // Long division needs only one quotient block for a valid Step.
+    // More blocks distinguish oversized integers from fractional ranges.
+    std::size_t index=0;
+    distance.push_back(0);
+    for(std::size_t end=distance.size()-1;end>=stride.size();--end) {
+        const auto offset=end-stride.size();
+        const auto subtract=[&](long long multiplier,bool apply) {
+            long long debt=0;
+            for(std::size_t i=0;i<stride.size();++i) {
+                auto& part=distance[offset+i];
+                const auto diff=part-multiplier*stride[i]-debt;
+                debt=(base-1-diff)/base;
+                if(apply)part=diff+debt*base;
+            }
+            return debt<=distance[end];
+        };
+        long long low=0,high=base;
+        while(high-low>1) {
+            const auto candidate=(low+high)/2;
+            if(subtract(candidate,false))low=candidate;
+            else high=candidate;
+        }
+        if(low)subtract(low,true);
+        if(low && !index)index=offset ? extended_point_limit : (std::min)(extended_point_limit,static_cast<std::size_t>(low));
+    }
+    if(std::any_of(distance.begin(),distance.begin()+stride.size(),[](long long x){return x!=0;}))return 0;
+    return index;
+}
+
+// Test the decimal equation start + n * increment = end. Subtracting
+// rounded endpoints or rounding a subnormal increment can change n.
 static std::size_t exact_step_end(DosStep& step, std::array<std::string,3>& tokens) {
     if(step.increment==0)return 0;
-    const double distance=step.end-step.start;
-    const double n=std::round(std::isfinite(distance) ? distance/step.increment :
-                              step.end/step.increment-step.start/step.increment);
-    if(!(n>=0 && n<=extended_point_limit+1))return 0;
     std::array<int,3> factor{1,1,-1},power{};
     int lo=0,hi=0;
     for(std::size_t k=0;k<tokens.size();++k) {
@@ -1091,27 +1127,53 @@ static std::size_t exact_step_end(DosStep& step, std::array<std::string,3>& toke
         const auto offset=static_cast<std::size_t>(p-power[k]);
         return offset<tokens[k].size() ? factor[k]*(tokens[k][tokens[k].size()-1-offset]-'0') : 0;
     };
-    // At a step close to one ULP, rounding the two inputs separately can
-    // shift the apparent index by one. Only the exact decimal equality wins.
-    for(int delta:{0,-1,1}) {
-        const int index=static_cast<int>(n)+delta;
-        if(index<1 || index>static_cast<int>(extended_point_limit))continue;
-        int carry=0;
-        for(int p=lo;p<hi;++p) {
-            carry+=signed_digit(0,p)+index*signed_digit(1,p)+signed_digit(2,p);
-            if(carry%10!=0)break;
-            carry/=10;
-        }
-        if(carry!=0)continue;
-        // DOS fields have at most 20 positions. Bound repeated work for
-        // extended inputs with up to 1 MiB of significant digits.
-        if(index>1 && hi-lo<=2048) {
-            step.decimal_power=lo;
-            for(int p=lo;p<hi;++p)step.digits.emplace_back(signed_digit(0,p),signed_digit(1,p));
-        }
-        return static_cast<std::size_t>(index);
+    // Form the positive distance and stride in base 10^9. A quotient
+    // computed from doubles can even be zero for 10,000 exact steps when
+    // both endpoints round to the same value. Keep the remainder so a
+    // nonintegral progression retains the original DOS rounding rule.
+    constexpr auto base=step_radix;
+    const auto block=[&](std::size_t k,int p) {
+        long long value=0;
+        for(int i=p+8;i>=p;--i)value=value*10+signed_digit(k,i);
+        return value;
+    };
+    const int direction=step.increment>0 ? 1 : -1;
+    std::vector<long long> distance,stride;
+    long long carry=0;
+    for(int p=lo;p<hi;p+=9) {
+        const auto diff=carry-direction*(block(0,p)+block(2,p));
+        carry=diff/base-(diff%base<0);
+        distance.push_back(diff-carry*base);
+        stride.push_back(direction*block(1,p));
     }
-    return 0;
+    if(carry<0)return 0;
+    if(carry)distance.push_back(carry);
+    const auto index=decimal_step_count(distance,stride);
+    if(index<=1 || index>=extended_point_limit)return index;
+
+    // Every binary64 rounding midpoint is an integer multiple of
+    // 10^-1075. Keep the carry into that position and one sticky digit
+    // per coordinate. Process a long fractional tail just once in blocks.
+    constexpr int cutoff=std::numeric_limits<double>::min_exponent-
+                         std::numeric_limits<double>::digits-1;
+    if(lo<cutoff) {
+        step.tails.resize(index);
+        for(int p=cutoff-9*((cutoff-lo+8)/9);p<cutoff;p+=9) {
+            const auto a=block(0,p),d=block(1,p);
+            for(std::size_t i=1;i<index;++i) {
+                auto& tail=step.tails[i];
+                const auto value=a+static_cast<long long>(i)*d+tail.carry;
+                // Floor division leaves a nonnegative fractional part.
+                tail.carry=static_cast<int>(value/base-(value%base<0));
+                if(value%base)tail.nonzero=true;
+            }
+        }
+        step.digits.emplace_back(0,0); // Sticky digit just below cutoff.
+        lo=cutoff;
+    }
+    step.decimal_power=lo-(step.tails.empty()?0:1);
+    for(int p=lo;p<hi;++p)step.digits.emplace_back(signed_digit(0,p),signed_digit(1,p));
+    return index;
 }
 
 // Round each decimal coordinate once, as if supplied in a List. Near a
@@ -1120,6 +1182,10 @@ static double decimal_step_value(const DosStep& step,int index) {
     std::string literal(step.digits.size(),'0');
     const auto write=[&](int sign) {
         int carry=0;
+        if(!step.tails.empty()) {
+            const auto& tail=step.tails.at(index);
+            carry=sign*(10*tail.carry+tail.nonzero);
+        }
         auto out=literal.rbegin();
         for(const auto& [a,d]:step.digits) {
             carry+=sign*(a+index*d);
