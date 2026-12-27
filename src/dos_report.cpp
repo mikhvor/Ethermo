@@ -6495,15 +6495,16 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
             if(table_nozzle && !(job.hp && segmented_chamber))
                 validate_table_nozzle_data(point_data,free_elements,point_fixed,removed,known_chamber_temperature?t:opts.t_min,known_chamber_temperature?t:opts.t_max,
                                            active_budget,job.astra_overlay_database && automatic);
-            const bool direct_supplement=nasa_incomp && !inverse_table && ordinary_or_fuel_equilibrium(job);
-            if(const auto missing=missing_nasa_elements(free_elements,point_data,direct_supplement);!missing.empty()) {
+            const bool check_supplement=nasa_incomp && (table_flow ||
+                (!inverse_table && ordinary_or_fuel_equilibrium(job)));
+            if(const auto missing=missing_nasa_elements(free_elements,point_data,check_supplement);!missing.empty()) {
                 missing_products=true;
                 std::string element_list=missing.size()==1 ? "с элементом " : "с элементами ";
                 for(std::size_t e=0;e<missing.size();++e) {
                     if(e)element_list+=", ";
                     element_list+=missing[e];
                 }
-                if(direct_supplement)throw std::runtime_error("В NASA и в доступных строках дополнения Incomp нет веществ "+
+                if(check_supplement)throw std::runtime_error("В NASA и в доступных строках дополнения Incomp нет веществ "+
                     element_list+". Проверьте таблицы ASTRA.BAS для этой температуры или дополните Incomp.");
                 if(table_flow)throw std::runtime_error("В частной таблице нет веществ "+element_list+".");
                 if(direct_fuel_state(job))throw std::runtime_error("FUEL/OX: во встроенной базе NASA нет веществ "+element_list+

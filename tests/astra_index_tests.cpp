@@ -1588,6 +1588,28 @@ void check_incomp_tables(const std::filesystem::path& path={}) {
             }
         }
     }
+    // A NASA fallback cannot carry Cu unless the supplement supplies it.
+    // A missing element must not invalidate the next composition.
+    for(const std::string mode:{"","<Frex"}) {
+        const auto inlet="<Noion"+mode+"<Incomp>P=.2,T=9000,PA=.1,";
+        const std::string helium="\nHe,200,6000,45,5,0,0,0,0,0,0;\n";
+        const auto missing=run(inlet+"(N0%Cu),(80%Ar),N0=20,0;"+helium+"END");
+        check(missing.points.size()==2 && missing.points.at(0).nozzle_sections.empty() &&
+              missing.points.at(0).error.find("нет веществ с элементом Cu")!=std::string::npos &&
+              missing.points.at(1).nozzle_sections.size()==1,
+              "missing NASA nozzle element was reported as a numerical failure or blocked a valid row");
+        const auto custom=run(inlet+"(20%Cu),(80%Ar);"+helium+"Cu,200,10000,70,5,0,0,0,0,0,0;\nEND");
+        check(custom.points.at(0).nozzle_sections.size()==1,"private Cu not used in NASA nozzle fallback");
+    }
+    if(path.empty()) {
+        const std::string shock="<Noion<Shock<Incomp>P=.1,V=2,I=600,PS=.3,(20%Cu),(80%Ar);\n"
+            "He,200,6000,45,5,0,0,0,0,0,0;\n";
+        const auto missing=run(shock+"END");
+        const auto supplied=run(shock+"Cu,200,10000,70,5,0,0,0,0,0,0;\nEND");
+        check(missing.points.at(0).error.find("нет веществ с элементом Cu")!=std::string::npos &&
+              supplied.points.at(0).error.empty() && supplied.points.at(0).shock_result,
+              "Shock must check missing elements against both the supplement and NASA");
+    }
     // Artificial fits put a phase change below the chamber. A cold
     // requested section cannot suppress a verified warmer one, in either
     // order. A failed throat must not be used to calculate area ratios.
