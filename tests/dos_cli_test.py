@@ -7624,12 +7624,31 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
                 assert not any("C(L)" in msg for msg in mixed["points"][argon].get("warnings",[]))
                 limited=parsed(job(source,"--t-min","1000","--t-max","4000"),3)
                 assert limited["status"]=="failed" and "segment_analysis" not in limited
+        # A phase change in the last row must not hide the gas lists in
+        # the first two, even when the target is outside the chosen range.
+        for coord in ("P=.1,I=-10000","V=1,U=-10000","P=.1,S=15","V=1,S=15"):
+            prefix=f"<{mode}<NoSol>{coord},"
+            feed="(N0%He),(N1%Ar),(N2%Na),N0=100,0,0,N1=0,100,10,N2=0,0,90;"
+            bounds=("--t-min","1000","--t-max","4000")
+            rows=parsed(job(prefix+feed,*bounds),3)["points"]
+            assert len(rows)==3 and all(pt["status"]=="error" for pt in rows)
+            for pt,gas in zip(rows,("He","Ar")):
+                alone=parsed(job(prefix+f"(100%{gas});",*bounds),3)["points"][0]
+                assert pt["candidates"]==alone["candidates"] and gas in pt["candidates"]
+            assert rows[2]["candidates"]==[]  # Na(L) ends at 2300 K.
         bounds=("--t-min","1000","--t-max","1800")
         series=parsed(job(pair+"(N0%K),(N9%Na),N0=20,50,N9=80,50;",*bounds),0)
         assert len(series["points"])==2 and series["no_sol"]["minimum_K"]==1000
         for pt,k in zip(series["points"],(20,50)):
             one=parsed(job(pair+f"({k}%K),({100-k}%Na);",*bounds),0)
             assert pt["result"]==one["points"][0]["result"]
+    constrained=("<Noion<NoSol>P=.1,I=-10000,(N0%He),(80%Ar),(N2%Na),"
+                 "N0=20,0,N2=0,20,DEL=K*Na,FIX=Ar-.1;")
+    rows=parsed(job(constrained),3)["points"]
+    assert [pt["candidates"] for pt in rows]==[["He"],["Na","Na2"]]
+    report=job(constrained,"--dos-output").stdout.decode("utf-8")
+    assert [line.split(":",1)[1].split() for line in report.splitlines()
+            if line.startswith("Выбранные вещества и фазы:")][-2:]==[["He"],["Na","Na2"]]
     # K2 and Na2 change gas fits at 1000 K, even when the liquid covers
     # the whole bracket. Check the cold interval and the upper knot separately.
     for mode in ("Noion","Ion"):

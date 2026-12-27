@@ -4016,6 +4016,23 @@ std::unique_ptr<SegmentAttempt> solve_astra_segments(const SegmentPointInput& in
         roots.push_back({nullptr,&attempt});
     }
     if(roots.empty()) {
+        // A different NoSol composition can force a segmented search for
+        // the whole grid. Report a candidate list only if it applied to
+        // every probe, including the exact table boundaries.
+        if(source=="NoSol NASA" && point.candidates.empty() && !plan.boundaries.empty() &&
+           search.stop_reason==segment_search_finished) {
+            const auto& first=plan.boundaries.front().coverage;
+            const auto same_products=[&](const auto& probe) {
+                if(budget)budget->checkpoint();
+                const auto& c=probe.coverage;
+                return !c.missing_ion_coverage && c.fixed_unavailable.empty() &&
+                       c.fixed_available==first.fixed_available && c.free_available==first.free_available;
+            };
+            if(!first.free_available.empty() &&
+               std::all_of(plan.boundaries.begin(),plan.boundaries.end(),same_products) &&
+               std::all_of(plan.segments.begin(),plan.segments.end(),same_products))
+                for(const auto id:first.free_available)point.candidates.push_back(plan.species.at(id).name);
+        }
         // Only a completed trial at the upper endpoint can prioritize
         // a hotter range. This is a search hint, not a monotonicity test.
         if(below_target_at_max && input.mode==SegmentMode::uv && search.stop_reason==segment_search_finished &&
