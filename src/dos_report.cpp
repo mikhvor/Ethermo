@@ -8320,8 +8320,9 @@ static void suggest_temperature_ranges(DosResult& result,const DosJob& job,const
     // Keep requests grouped by range, so a grid shares the preparation and
     // the same five-second budget. A band is only offered after a successful
     // run of that point with these exact bounds and the original constraints.
-    const std::pair<double,double> bands[]={{700,1900},{4000,6000},{300,1000},{6000,10000},
-                                           {100,300},{10000,20000},{1,100},{20000,100000}};
+    constexpr TemperatureChecks::Range cold{100,300};
+    const TemperatureChecks::Range bands[]={{700,1900},{4000,6000},{300,1000},{6000,10000},
+                                           cold,{10000,20000},{1,100},{20000,100000}};
     double minimum=0,maximum=std::numeric_limits<double>::infinity();
     std::vector<std::pair<double,double>> gaps;
     if(result.job.inverse_bas_species) {
@@ -8342,10 +8343,10 @@ static void suggest_temperature_ranges(DosResult& result,const DosJob& job,const
     auto& trials=ideal_mx ? checks.mx_trials : ordinary_trials;
     const auto alkali=nosol_equilibrium && job.nosol_catalog && result.job.local_astra_catalog_source=="ASTRA.BAS"
         ? std::optional{nosol_alkali_bounds(*job.nosol_catalog)} : std::nullopt;
-    const bool nosol_nasa_ions=nosol_equilibrium && job.ionized && &data==&nasa_species() &&
-        (!alkali || std::any_of(result.points.begin(),result.points.end(),[](const DosPoint& p) {
-            return p.catalog==DosPoint::Catalog::nasa;
-        }));
+    const bool nasa_points=!alkali || std::any_of(result.points.begin(),result.points.end(),[](const DosPoint& p) {
+        return p.catalog==DosPoint::Catalog::nasa;
+    });
+    const bool nosol_nasa_ions=nosol_equilibrium && job.ionized && &data==&nasa_species() && nasa_points;
     const double electron_minimum=nosol_nasa_ions ? find_species(data,"e-").intervals.front().minimum_K : 0;
     for(const auto& [lo,hi]:bands) {
         // A broad band crossing the gas cutoff switches the whole trial
@@ -8439,6 +8440,36 @@ static void suggest_temperature_ranges(DosResult& result,const DosJob& job,const
     if(result.job.inverse_bas_species)
         for(const auto& band:bands)
             if(band.first<minimum || band.second>maximum)trials.push_back(band);
+    // A broad cold retry can start below the gas fits (Ar at 200 K,
+    // e- at 298.15 K). Keep the original bands first, then verify the
+    // covered part. A gas starting exactly at 300 K, such as O3, may
+    // require a separate endpoint. Never drop it from a trial at 300 K.
+    // On a BAS job the normal retry must confirm and report any switch
+    // to the built-in catalog, just as it does for hot intervals.
+    if(!hot_only && !ideal_mx && !job.astra_user_database && !job.astra_overlay_database &&
+       nasa_points && is_nasa_catalog(data)) {
+        std::set<double> starts;
+        bool at_upper=false;
+        for(const auto& row:data) {
+            if((cancellation && cancellation->cancelled()) || CalculationBudget::Clock::now()>=checks.deadline)break;
+            if(row.condensed || row.synthetic || (!job.ionized && row.charge) || row.intervals.empty())continue;
+            const double lower=row.intervals.front().minimum_K;
+            if(lower<=cold.first || lower>cold.second || starts.count(lower) ||
+               (lower==cold.second && at_upper) || !any_compatible_feed(job,row.atoms))continue;
+            if(lower==cold.second)at_upper=true;
+            else starts.insert(lower);
+        }
+        for(const double lower:starts) {
+            const auto add_cold_trial=[&](double upper) {
+                if(lower<upper && added.emplace(lower,upper).second)trials.emplace_back(lower,upper);
+            };
+            add_cold_trial(cold.second);
+            if(at_upper) {
+                add_cold_trial(cold.second-1);
+                add_cold_trial(std::nextafter(cold.second,lower));
+            }
+        }
+    }
     for(size_t i=0;i<priority.size()+(hot_only ? 0 : trials.size());++i) {
         checks.priority_retry=i<priority.size();
         const auto [lo,hi]=checks.priority_retry ? priority[i] : trials[i-priority.size()];

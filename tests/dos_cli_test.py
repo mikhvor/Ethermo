@@ -7923,6 +7923,42 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     assert hint["range_K"]==[300,1000] and abs(hint["temperature_K"]-500)<1e-4
     outside=parsed(job(cold,"--t-min","600","--t-max","1000"),3)["points"][0]
     assert outside["status"]=="error" and "temperature_hint" not in outside
+    # A failed 100–300 K retry must not hide a covered cold subrange.
+    # Preserve the successful point and the independent 300–1000 K hint.
+    for mode, targets, floor in (("Noion", "I=-25,11,755", 200), ("Noion", "S=3.785,3.913,4.797", 200),
+                                 ("Ion", "I=.44,11,755", 298.15), ("Ion", "S=3.8777,3.913,4.797", 298.15)):
+        source = f"<{mode}>P=.1,{targets},(100%Ar);"
+        first, middle, last = parsed(job(source), 3)["points"]
+        assert first["status"] == middle["status"] == "error" and last["status"] == "ok"
+        assert middle["temperature_hint"]["range_K"] == [300, 1000] and "temperature_hint" not in last
+        hint = first["temperature_hint"]
+        assert hint["range_K"] == [floor, 300] and hint["scope"] == "point"
+        retry = parsed(job(source, "--t-min", str(floor), "--t-max", "300"), 3)["points"]
+        assert retry[0]["result"]["tp_result"]["temperature_K"] == hint["temperature_K"]
+        assert all("temperature_hint" not in p for p in retry)
+        explicit = parsed(job(source, "--t-min", "1000", "--t-max", "4000"), 3)["points"]
+        assert all("temperature_hint" not in p for p in explicit)
+        assert last["result"] == explicit[-1]["result"]
+    mixed = "<Noion>P=.1,I=-25,(N0%Ar),(N1%O2),N0=100,0,100,N1=0,100,0;"
+    outer, oxygen, repeated = parsed(job(mixed), 3)["points"]
+    assert outer["temperature_hint"] == repeated["temperature_hint"]
+    assert outer["temperature_hint"]["range_K"] == [200, 300]
+    assert oxygen["temperature_hint"]["range_K"] == [200, 299]
+    # At exactly 300 K O3 must be assessed. For a root just below it,
+    # try the last representable temperature after the whole-kelvin band.
+    for source, upper, state in (
+            ("<Noion>P=.1,I=1.2395785153821528,(100%O2);", math.nextafter(300, 0), "tp_result"),
+            ("<Noion>V=1,S=6.745388081749835,(100%N2);", 300, "tv_result"),
+            ("<Noion<NoSol>P=.1,I=61,(99%Ar),(1%C);", 300, "tp_result")):
+        hint = parsed(job(source), 3)["points"][0]["temperature_hint"]
+        assert hint["range_K"] == [200, upper] and not hint["nasa_fallback"]
+        retry = parsed(job(source, "--t-min", "200", "--t-max", str(upper)), 0)["points"][0]
+        assert hint["temperature_K"] == retry["result"][state]["temperature_K"]
+        if "NoSol" in source:
+            assert hint["extrapolations"][0]["liquid"] == "C(L)"
+        if upper < 300:
+            assert abs(hint["temperature_K"] - 299.5) < 1e-4 and "O3" not in retry["candidates"]
+
     # The 100–300 K trial starts below the NASA electron data. Hints
     # must reproduce both roots on the covered part of that trial.
     ion_cold="<Ion<NoSol>P=.1,I=23.19524339636531,23.740005035901078,(40%K),(60%Ar);"

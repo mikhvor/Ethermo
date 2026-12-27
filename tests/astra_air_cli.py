@@ -703,6 +703,20 @@ def check_uv_composition_ranges(invoke, bas, data, rows, check_source):
         struct.pack_into("<f", catalog, offset(slot, 0), lo)
         struct.pack_into("<f", catalog, offset(slot, 1), hi)
     bas.write_bytes(catalog)
+    # Only NASA covers Ar at 250 K here. Keep the primary BAS error,
+    # verify the entire retry and identify the different source.
+    for pair in ("P=.1,I=-25", "V=1,S=3.92", "V=1,U=-77.0869403"):
+        source = f"<Noion>{pair},(100%Ar);"
+        initial = invoke(source)
+        assert initial["thermodynamic_data"]["local_astra_catalog_source"] == "ASTRA.BAS"
+        point, = initial["points"]
+        hint = point["temperature_hint"]
+        assert point["status"] == "error" and hint["nasa_fallback"] and hint["range_K"] == [200, 300]
+        assert any("вместо ASTRA.BAS используется NASA" in w for w in point["warnings"])
+        retry = invoke(source, "--t-min", "200", "--t-max", "300", expected=0)
+        assert retry["thermodynamic_data"]["kind"] == "NASA9_pinned"
+        kind = "tp_result" if pair.startswith("P") else "tv_result"
+        assert retry["points"][0]["result"][kind]["temperature_K"] == hint["temperature_K"]
     temperatures = {"He": 5200, "Ne": 2200, "Ar": 550}
     components = []
     for index, (gas, t) in enumerate(temperatures.items()):
