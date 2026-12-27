@@ -27,7 +27,9 @@ bool fixed_name(const UVRequest& r,const std::string& name) {
 }
 ElementVector check_ranges(const UVRequest& r,const std::vector<Species>& data) {
     ElementVector remaining=r.element_moles,used{}; std::set<std::string> fixed_names;
-    for(double b:remaining)if(!std::isfinite(b)||b<0||(b>0&&b<1e-12))throw std::runtime_error("Invalid UV element balance");
+    // A trace wholly consumed by FIX has no free balance to solve.
+    for(double b:remaining)if(!std::isfinite(b) || b<0 || (r.fixed_species.empty() && b>0 && b<1e-12))
+        throw std::runtime_error("Invalid UV element balance");
     for(const auto& item:r.fixed_species) {
         checkpoint(r.budget);
         if(!fixed_names.insert(item.first).second)throw std::runtime_error("Duplicate UV fixed species: "+item.first);

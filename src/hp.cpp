@@ -28,8 +28,10 @@ bool fixed_name(const HPRequest& r,const std::string& name) {
 }
 ElementVector check_ranges(const HPRequest& r,const std::vector<Species>& data) {
     bool has_elements=false;
+    // With FIX the numerical floor applies to the free inventory below.
     for(double b:r.element_moles) {
-        if(!std::isfinite(b) || b<0 || (b>0 && b<1e-12))throw std::runtime_error("Invalid HP element balance");
+        if(!std::isfinite(b) || b<0 || (r.fixed_species.empty() && b>0 && b<1e-12))
+            throw std::runtime_error("Invalid HP element balance");
         has_elements|=b>0;
     }
     if(!has_elements)throw std::runtime_error("HP element balance is empty");

@@ -6850,6 +6850,26 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
         point=parsed(job(f"<Noion>P=.1,T=1000,{mixture};"),0)["points"][0]
         assert point["candidates"]==["He"]
         assert [x["amount_mol"] for x in point["result"]["species"] if x["name"]==gas]==[n]
+    # A fully prescribed trace contributes to the state but is not a
+    # free element of the equilibrium system, including in NoSol segments.
+    for mode,gas in (("", "He"), ("<NoSol", "Na")):
+        trace_feed=f"(3.9948e-13%Ar),(99.9999999999996%{gas}),FIX=Ar-1e-13;"
+        for axis,energy,field in (("P=.1","I","tp_result"),("V=1","U","tv_result")):
+            prefix=f"<Noion{mode}>{axis},"
+            direct=parsed(job(prefix+"T=1200,"+trace_feed),0)["points"][0]
+            state=direct["result"]
+            h=state["properties"]["enthalpy_J"]
+            u=h-state["pressure_Pa"] if energy=="U" else h
+            for key,prop in ((energy,u),("S",state["properties"]["entropy_J_per_K"])):
+                source=prefix+f"{key}={prop/1000:.17g},"+trace_feed
+                point=parsed(job(source),0)["points"][0]
+                restored=point["result"][field]
+                assert abs(restored["temperature_K"]-1200)<.001
+                assert direct["candidates"]==point["candidates"] and "Ar" not in point["candidates"]
+                assert [a["amount_mol"] for a in restored["species"] if a["name"]=="Ar"]==[1e-13]
+            # Do not silently drop a positive residual below the solver limit.
+            bad=prefix+f"{energy}={u/1000:.17g},"+trace_feed.replace("Ar-1e-13","Ar-5e-14")
+            assert parsed(job(bad,"--t-min","1000","--t-max","4000"),3)["points"][0]["status"]=="error"
     excessive=parsed(job("<Noion>P=.1,T=1000,(3.9948%Ar),(96.0052%He),FIX=Ar-1.000000000000001;"),3)
     assert "FIX exceeds" in excessive["points"][0]["error"]
     for axis in ("P=.1","V=1"):
