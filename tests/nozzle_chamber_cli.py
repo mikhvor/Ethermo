@@ -212,6 +212,44 @@ def check_segmented_chambers(mode):
         assert failed["status"] == "error" and "nozzle" not in failed and "result" not in failed
 
 
+def check_terminal_chamber_fit(mode):
+    # A real entropy discontinuity gives distinct roots in the chamber.
+    # Preserve both even though the same gas is active on both sides.
+    ambiguous, = run("P=.2,S=5.293906364639188", "PA=.15", mode, "failed",
+                     args=("--t-min", "1000", "--t-max", "9000"))
+    assert "nozzle" not in ambiguous and "result" not in ambiguous
+    assert "5999.9995" in ambiguous["error"] and "6000.0004" in ambiguous["error"]
+
+    # At the last temperature of a liquid table the next binary64
+    # temperature also satisfies the inverse target, but drops the liquid.
+    for metal, edge in (("Na", 2300), ("K", 2200)):
+        def chamber(pair):
+            point, = run(pair, "PA=.15,.12", mode, "complete" if mode else "partial",
+                         f"(90%Ar),(10%{metal})")
+            return point
+
+        direct = chamber(f"V=2,T={edge}")
+        state = direct["result"]
+        assert amounts(state)[metal + "(L)"] == 0
+        p = state["pressure_Pa"] / 1e6
+        h = state["properties"]["enthalpy_J"] / 1000
+        s = state["properties"]["entropy_J_per_K"] / 1000
+        u = (state["properties"]["enthalpy_J"] - 2*state["pressure_Pa"]) / 1000
+        for pair in (f"V=2,U={u:.17g}", f"V=2,S={s:.17g}",
+                     f"P={p:.17g},S={s:.17g}", f"P={p:.17g},I={h:.17g}"):
+            point = chamber(pair)
+            result = point["result"]
+            inlet = result["tv_result" if pair.startswith("V=") else "tp_result"]
+            assert inlet["temperature_K"] == edge, (mode, pair, inlet["temperature_K"])
+            assert result["temperature_bracket_K"][1] == edge
+            assert point["candidates"] == direct["candidates"]
+            assert amounts(inlet)[metal + "(L)"] == 0
+            sections = point["nozzle"]["sections"]
+            assert len(sections) == 2
+            for section, ref in zip(sections, direct["nozzle"]["sections"]):
+                assert abs(section["exit_state"]["temperature_K"] - ref["exit_state"]["temperature_K"]) < .001
+
+
 def check_frex_ion_fit_above_chamber():
     # The upper NASA table for K2+ ends at 3000 K. Gas-only probes must
     # retain this ion without requiring a fit all the way up to 4000 K.
@@ -905,6 +943,7 @@ with tempfile.TemporaryDirectory() as directory:
 
     for mode in ("", "<Frex"):
         check_segmented_chambers(mode)
+        check_terminal_chamber_fit(mode)
         check_fixed_coverage(mode)
         first, second = run("V=2,5,T=2000", "PA=.1", mode, "partial")
         assert [first["value"], second["value"]] == [2, 5]

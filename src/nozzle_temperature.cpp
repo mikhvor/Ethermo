@@ -45,7 +45,10 @@ State search(FrozenSearch& report,const Input& input,const std::vector<Species>&
              const char* property,Solve solve,bool changing_species=false) {
     const auto check=[&]{if(input.budget)input.budget->checkpoint();};
     check();
-    std::set<double> starts{input.minimum_K};
+    // A band may start at an actual fit boundary or one floating-point
+    // step beyond the last temperature of a species.
+    enum class Start { boundary, after_end };
+    std::map<double,Start> starts{{input.minimum_K,Start::boundary}};
     const auto* cooling=std::is_same_v<State,PSResult> ? report.edge_at(input.minimum_K) : nullptr;
     const auto& products=cooling ? cooling->candidates : input.candidates;
     for(const auto& name:detail::flow_products(products,input.fixed_species,data)) {
@@ -53,12 +56,12 @@ State search(FrozenSearch& report,const Input& input,const std::vector<Species>&
         const auto& row=find_species(data,name);
         for(const auto& fit:row.intervals) {
             if(fit.minimum_K>input.minimum_K && fit.minimum_K<=input.maximum_K)
-                starts.insert(fit.minimum_K);
+                starts[fit.minimum_K]=Start::boundary;
             // The final temperature of a species still belongs to it. When
             // two phases meet there, both are available at that point only.
             if((changing_species || cooling) && fit.maximum_K>=input.minimum_K && fit.maximum_K<input.maximum_K &&
                !thermo_interval_at(row,std::nextafter(fit.maximum_K,input.maximum_K)))
-                starts.insert(std::nextafter(fit.maximum_K,input.maximum_K));
+                starts.try_emplace(std::nextafter(fit.maximum_K,input.maximum_K),Start::after_end);
         }
     }
     if constexpr(std::is_same_v<State,HPResult>)if(starts.size()==1)return solve(input,InverseDomain::interval);
@@ -75,10 +78,10 @@ State search(FrozenSearch& report,const Input& input,const std::vector<Species>&
     for(auto it=starts.begin();it!=starts.end();++it) {
         check();
         auto q=input;
-        q.minimum_K=*it;
+        q.minimum_K=it->first;
         if(cooling)if(const auto* edge=report.edge_at(q.minimum_K))q.candidates=edge->candidates;
         if(std::next(it)!=starts.end())
-            q.maximum_K=std::nextafter(*std::next(it),q.minimum_K);
+            q.maximum_K=std::nextafter(std::next(it)->first,q.minimum_K);
         std::optional<State> root;
         try {
             root=solve(q,q.minimum_K==q.maximum_K?InverseDomain::table_node:InverseDomain::interval);
@@ -111,6 +114,10 @@ State search(FrozenSearch& report,const Input& input,const std::vector<Species>&
                active_species(a)!=active_species(b)) {
                 throw ambiguity(a.temperature_K,b.temperature_K);
             }
+            // Both solves succeeded with the same active species. At a
+            // terminal fit keep the exact endpoint and its candidate list,
+            // including the verified zero amount of the departing phase.
+            if(changing_species && it->second==Start::after_end)continue;
         }
         interval={q.minimum_K,q.maximum_K};
         selected=std::move(root);
