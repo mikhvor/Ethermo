@@ -2871,6 +2871,11 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
     std::vector<size_t> saturated_salts;
     std::optional<double> third_amount;
     bool unsaturated_seed=false;
+    // With only one free element, a dilute fixed carrier can make the
+    // saturated pressure equation insensitive to the amount of gas.
+    // Retry from the vapor only after the primary phase solve fails.
+    const bool unary_vapor=retry==Retry::mixed_carrier && !req.volume_m3 && m==1 &&
+        model.solids.size()==1 && can_try_gas_only && !shared_fixed_atoms && fixed_gas_moles>0;
     if(retry==Retry::fixed_neutral || retry==Retry::atomic_ion || mixed_carrier) {
         // A neutral gas FIX or DEL can leave an element carried solely by
         // cations (including clusters) and a possible condensate.
@@ -2885,7 +2890,7 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
             if(!fixed_gas_moles && !excluded_vapor && !compound_balance && !binary_vapor)
                 throw TPNumericalError("No fixed vapor or molecular balance");
             auto seed=retry==Retry::atomic_ion ? atomic_ion_seed(model) :
-                bounded_gas_seed(model,GasSeed::mixed_carrier);
+                bounded_gas_seed(model,unary_vapor ? GasSeed::standard : GasSeed::mixed_carrier);
             if(!seed && mixed_carrier && req.ionized)
                 seed=atomic_ion_seed(model,AtomicSeed::clusters);
             if(!seed)throw TPNumericalError("No compatible gas carrier after FIX or DEL");
@@ -3683,7 +3688,12 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
         }
         centered_residual.reset();
         if(balances && balances->exchange(add,phases,x,phase_start))continue;
-        if(fixed_pair && pair && !req.volume_m3 && phases.empty() && pair->solid_difference[add]==0) {
+        if(unary_vapor) {
+            // At saturation the free gas can be many orders of magnitude
+            // smaller than the feed. Bound the seed by the free inventory.
+            x[m]=std::log(std::min(model.scale,fixed_gas_moles));
+            x.push_back(maximum_condensate(add)/model.scale);
+        } else if(fixed_pair && pair && !req.volume_m3 && phases.empty() && pair->solid_difference[add]==0) {
             // At saturation the gas can shrink by many orders of
             // magnitude. Start from the excess or, for exact ratios,
             // the prescribed vapor. Retain all gases in the solve.

@@ -6850,6 +6850,37 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
         point=parsed(job(f"<Noion>P=.1,T=1000,{mixture};"),0)["points"][0]
         assert point["candidates"]==["He"]
         assert [x["amount_mol"] for x in point["result"]["species"] if x["name"]==gas]==[n]
+    # Independent NASA9 check at 0.1 MPa. Balance the ions at each metal
+    # potential, then solve the gas pressure balance capped at saturation.
+    # A dilute prescribed carrier must survive both a dry and a wet state.
+    for metal,cold,warm,hot,ion_hot in (
+        ("Na",2.23352093e-15,39.1225683,42.79611243,42.79609004),
+        ("K",2.61306468e-14,24.71571,25.37150536,25.37129376),
+        ("Mg",1.53021843e-16,1.33710246e-14,41.12785515,41.12785514),
+    ):
+        for mode,expected in (("Noion",hot),("Ion",ion_hot)):
+            vapor=(f"<{mode}>P=.1,T=1000,1300,1800,(3.9948e-14%Ar),"
+                   f"(99.99999999999996%{metal}),FIX=Ar-1e-14;")
+            points=parsed(job(vapor),0)["points"]
+            assert len(points)==3
+            for index,(point,target) in enumerate(zip(points,(cold,warm,expected))):
+                amounts={a["name"]:a["amount_mol"] for a in point["result"]["species"]}
+                assert amounts["Ar"]==1e-14 and "Ar" not in point["candidates"]
+                assert abs(amounts[metal]/target-1)<1e-7
+                wet=index==0 or (index==1 and metal=="Mg")
+                assert (amounts[metal+"(L)"]>0)==wet
+                if mode=="Ion":
+                    positive=amounts[metal+"+"]+amounts.get(metal+"2+",0)
+                    negative=amounts["e-"]+amounts.get(metal+"-",0)
+                    assert positive>0 and abs(negative/positive-1)<1e-8
+    # A bulk fixed carrier must keep the original condensed-phase start.
+    for mode in ("Noion","Ion"):
+        source=f"<{mode}>P=.1,T=500,1000,(99.889515%Ne),(0.110485%C),FIX=Ne-49.5;"
+        points=parsed(job(source),0)["points"]
+        assert len(points)==2
+        for point in points:
+            amounts={a["name"]:a["amount_mol"] for a in point["result"]["species"]}
+            assert amounts["Ne"]==49.5 and abs(amounts["C(gr)"]-.09198881)<1e-8
     # A fully prescribed trace contributes to the state but is not a
     # free element of the equilibrium system, including in NoSol segments.
     for mode,gas in (("", "He"), ("<NoSol", "Na")):
