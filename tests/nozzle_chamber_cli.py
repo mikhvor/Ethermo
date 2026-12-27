@@ -233,6 +233,36 @@ def check_frex_gas_bounds():
             assert abs(state["temperature_K"] - ref["exit_state"]["temperature_K"]) < .001
             assert math.isclose(section["velocity_m_s"], ref["velocity_m_s"], rel_tol=1e-6)
 
+    # The equilibrium reference enthalpy is taken at maximum mass flux.
+    # An independent NASA9 calculation gives 1501.44998 K for the frozen
+    # state at that enthalpy, with Tfr=1700 K and a 2000 K chamber.
+    for bounds in (None, (1000, 2300), (1100, 2300), (500, 4000)):
+        pt = solve(vt, "FOTH=1.1,Tfr=1700", bounds, "partial")
+        throat, outlet = pt["nozzle"]["sections"]
+        assert abs(throat["exit_state"]["temperature_K"] - 1501.44998) < .01
+        assert abs(outlet["exit_state"]["temperature_K"] - 1207.79309) < .001
+
+    # At higher chamber temperatures, liquid in cold P,S probes used
+    # to mask the gas maximum. The reference throat must remain gaseous.
+    for control, expected in (("PA=KP", 1651.21), ("FOTH=1.1", 1328.62), ("DOTH=1.1", 1185.17)):
+        pt = solve("V=2,T=2200", control + ",Tfr=1700", expected="partial")
+        assert any("горло" in w and "конденсации" in w for w in pt["warnings"])
+        sections = pt["nozzle"]["sections"]
+        assert len(sections) == (1 if control == "PA=KP" else 2)
+        assert abs(sections[-1]["exit_state"]["temperature_K"] - expected) < .05
+        for sec in sections:
+            assert all(s["amount_mol"] == 0 for s in sec["exit_state"]["species"] if s["phase"] != "gas")
+
+    for tfr in (1200, 1700, 1800):
+        pair = "V=2,T=2200"
+        single = solve(pair, f"PA=.15,Tfr={tfr}")["nozzle"]["sections"][0]
+        for request in ("KP,.15", ".15,KP"):
+            flow = solve(pair, f"PA={request},Tfr={tfr}", expected="partial")
+            throat, outlet = flow["nozzle"]["sections"]
+            assert throat["exit_state"]["temperature_K"] < 1700
+            assert abs(outlet["exit_state"]["temperature_K"] - single["exit_state"]["temperature_K"]) < .001
+            assert abs(outlet["exit_state"]["pressure_Pa"] - 150000) < .001
+
     # Equilibrium stops at the throat. The frozen outlet can be colder
     # when its separate checks pass, just as in an automatic search.
     cold = solve(vt, "DOTH=1.5", (500, 2300))["nozzle"]["sections"][-1]
@@ -575,3 +605,12 @@ with tempfile.TemporaryDirectory() as directory:
                 check_pressures(failed, "error", [], [500000])
             mixed, = run(pair, "PA=.1,.5", mode, "partial")
             check_pressures(mixed, "partial", [100000], [500000])
+
+    # Tfr at the chamber leaves the reference throat in equilibrium.
+    # At condensation onset there are two one-sided sound speeds.
+    onset, = run("P=2,T=1750", "PA=KP,Tfr=1750", "<Frex", "partial", "(90%Na),(10%Ar)")
+    throat, = onset["nozzle"]["sections"]
+    assert throat["critical"] and "sound_speed_m_s" not in throat
+    low, high = throat["sound_speed_lower_pressure_m_s"], throat["sound_speed_higher_pressure_m_s"]
+    assert low < throat["velocity_m_s"] < high
+    assert abs(low - 752.293) < .03 and abs(high - 799.930) < .03

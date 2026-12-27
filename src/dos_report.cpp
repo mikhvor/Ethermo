@@ -2335,6 +2335,19 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                     } catch(const CalculationCancelled&) {throw;}
                       catch(const std::runtime_error&) {active_budget->checkpoint();}
                 };
+                // A gaseous chamber can still have liquid in a cold P,S
+                // probe. Use the same segmented search for the equilibrium
+                // reference throat used by Tfr, retaining the gas path checks.
+                const bool tfr_phase_search=check_path && has_tfr && has_throat &&
+                    !condensed_chamber && !pure_vapor &&
+                    std::any_of(chamber.amounts.begin(),chamber.amounts.end(),
+                                [](const auto& a){return a.condensed;});
+                if(tfr_phase_search) {
+                    search.allow_condensation=true;
+                    search.narrow_phase_brackets=true;
+                    point.partial_nozzle=true;
+                    search.warn("Frex с Tfr. Равновесное горло проверено по участкам с учётом возможной конденсации. Проверены отдельные состояния пути. Если замораживание происходит до горла, его положение оценено по энтальпии.");
+                }
                 const auto frozen_sections=[&](auto calculate) {
                     NozzleRequest request{inlet,0,opts.t_min,nozzle_maximum,1.0,active_budget};
                     auto options=frozen_options;
@@ -2352,7 +2365,8 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                         FrozenSearch trial{trial_warnings};
                         trial.incomp_overlay=search.incomp_overlay;
                         trial.saturation=search.saturation;
-                        trial.allow_condensation=pure_vapor;
+                        trial.allow_condensation=pure_vapor || tfr_phase_search;
+                        trial.narrow_phase_brackets=tfr_phase_search;
                         (void)calculate(request,FrozenFlowOptions{condensed_chamber || pure_vapor,false,&trial,&gaps});
                     });
                     return answer;
@@ -2397,6 +2411,7 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                             section.reference_enthalpy_J=calculated.reference_enthalpy_J;
                             section.throat_pressure_bracket_Pa=calculated.search_pressure_bracket_Pa;
                             section.sound_speed_m_s=calculated.sound_speed_m_s;
+                            section.sound_limits=calculated.sound_limits;
                         }
                         section.tfr_critical_detail=std::move(selected);
                         sections.push_back(std::move(section));

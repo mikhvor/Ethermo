@@ -98,6 +98,7 @@ struct FrozenTfrCriticalSection {
 struct FrozenTfrCriticalResult {
     FrozenTfrCriticalSection throat;
     std::optional<double> sound_speed_m_s;
+    std::optional<ThroatSoundLimits> sound_limits;
     double reference_enthalpy_J{};
     std::array<double,2> search_pressure_bracket_Pa{};
     std::optional<FreezeTemperaturePoint> freeze_point;
