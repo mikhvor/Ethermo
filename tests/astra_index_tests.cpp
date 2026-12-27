@@ -1606,6 +1606,17 @@ void check_incomp_tables(const std::filesystem::path& path={}) {
               std::abs(point.nozzle_sections[0].state.exit.tp_result.temperature_K-1783.92)<.02,
               "Incomp PA lost a warm exit or admitted a path with condensate");
     }
+    // The full equilibrium contains Ar(c) around 1900 K, but the
+    // adjacent log-pressure samples at 1876 and 1917 K are both dry.
+    const std::string pocket=",[He]=1,[Ar]=1;\nHe,300,6000,45,5,0,0,0,0,0,0;\n"
+        "Ar,300,6000,70,25,0,0,0,0,0,0;\nK*Ar,300,6000,42.58098282226171,5,0,0,0,0,0,9500;\nEND";
+    const auto crossing=run("<Noion<Incomp>P=.2,T=2000,PA=.04,.18"+pocket);
+    const auto& warm=crossing.points.at(0);
+    check(crossing.status=="partial" && warm.nozzle_sections.size()==1 &&
+          !warm.nozzle_section_indices.at(0) && warm.nozzle_section_indices.at(1)==0 &&
+          warm.nozzle_condition_errors.at(0).find("Ar(c)")!=std::string::npos &&
+          std::abs(warm.nozzle_sections.at(0).state.exit.tp_result.temperature_K-1972.278)<.01,
+          "gas-only path passed through an unsampled interval of condensation");
     const auto blocked=overlay_path("FOTH=1.01,2",-30000);
     check(blocked.points.at(0).nozzle_sections.empty() &&
           blocked.points.at(0).error.find("Ar(c)")!=std::string::npos,

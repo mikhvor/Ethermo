@@ -3807,6 +3807,7 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
         const double n = it == phases.end() ? 0.0 : model.scale*x[phase_start+static_cast<size_t>(it-phases.begin())];
         result.amounts.push_back({model.solids[i]->name, true, n});
         const double r = solid_residual(model, i, x);
+        if(it==phases.end())result.amounts.back().inactive_phase_margin_rt=r;
         result.max_kkt_residual = std::max(result.max_kkt_residual,
             it == phases.end() ? std::max(0.0, -r) : std::abs(r));
     }

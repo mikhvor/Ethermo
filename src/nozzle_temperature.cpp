@@ -3,6 +3,8 @@
 #include "nozzle_frozen.hpp"
 #include "mx_ps.hpp"
 #include <algorithm>
+#include <array>
+#include <map>
 #include <cmath>
 #include <iomanip>
 #include <set>
@@ -143,6 +145,32 @@ State search(FrozenSearch& report,const Input& input,const std::vector<Species>&
 }
 
 // A short condensed fit can fall between consecutive pressure samples.
+// The gas can condense and evaporate again between two pressure samples.
+// Track each inactive phase on its own fit. A parabolic minimum in ln(P)
+// selects an extra full equilibrium check, never a phase decision.
+constexpr int pressure_steps=10;
+using PhaseMargins=std::map<const Interval*,std::array<std::optional<double>,pressure_steps+1>>;
+
+std::set<double> phase_minima(const PhaseMargins& margins) {
+    std::set<double> positions;
+    for(const auto& entry:margins) {
+        const auto& values=entry.second;
+        for(int i=1;i<pressure_steps;++i) {
+            if(!values[i-1] || !values[i] || !values[i+1])continue;
+            const double left=*values[i-1]-*values[i],right=*values[i+1]-*values[i];
+            if(!(left+right>0))continue;
+            const double offset=.5*(left-right)/(left+right);
+            // Use the nearest centre, including the two half-steps at
+            // the ends of the sampled part of this fit.
+            if(!(std::abs(offset)<1) || offset==0)continue;
+            if(offset<-.5 && i>=2 && values[i-2])continue;
+            if(offset>.5 && i+2<=pressure_steps && values[i+2])continue;
+            positions.insert((i+offset)/pressure_steps);
+        }
+    }
+    return positions;
+}
+
 // Locate each change of the available fits on the gas isentrope before
 // comparing against the full equilibrium at that exact temperature.
 template<class Verify>
@@ -219,7 +247,8 @@ void FrozenSearch::check_gas_path(NozzleRequest path,const NozzleResult& throat,
     if(!path.budget || !select)throw std::runtime_error("Missing frozen throat verification context");
     const auto& exit=throat.exit.tp_result;
     const std::string mode=mode_label;
-    const auto verify=[&](const Result& gas) {
+    PhaseMargins margins;
+    const auto verify=[&](const Result& gas,int index=-1) {
         path.budget->checkpoint();
         auto q=path.chamber;
         q.temperature_K=gas.temperature_K;
@@ -248,7 +277,14 @@ void FrozenSearch::check_gas_path(NozzleRequest path,const NozzleResult& throat,
                                                 ". На пути к выходу образуется ")+phase);
             }
         for(const auto& item:full.amounts) {
-            if(item.condensed)continue;
+            if(item.condensed) {
+                if(index>=0 && item.inactive_phase_margin_rt) {
+                    const auto& row=find_species(data,item.name);
+                    if(const auto* fit=thermo_interval_at(row,q.temperature_K))
+                        margins[fit][index]=item.inactive_phase_margin_rt;
+                }
+                continue;
+            }
             const auto match=std::find_if(gas.amounts.begin(),gas.amounts.end(),
                 [&](const auto& a){return a.name==item.name;});
             if(match==gas.amounts.end() || match->trace!=item.trace ||
@@ -263,11 +299,11 @@ void FrozenSearch::check_gas_path(NozzleRequest path,const NozzleResult& throat,
            !same(full.properties.entropy_J_per_K,gas.properties.entropy_J_per_K))
             throw std::runtime_error(mode+". После проверки фаз не совпадают энтальпия или энтропия.");
     };
-    verify(throat.chamber);
-    if(!frozen_sound)verify(exit);
+    verify(throat.chamber,pressure_steps);
+    if(!frozen_sound)verify(exit,0);
     check_condensed_intervals(path,throat.chamber,exit,data,verify);
-    if(frozen_sound)verify(exit);
-    const auto probe=[&](double pressure) {
+    if(frozen_sound)verify(exit,0);
+    const auto probe=[&](double pressure,int index=-1) {
         path.budget->checkpoint();
         path.exit_pressure_Pa=pressure;
         // A throat just above 1000 K may still have a colder
@@ -282,11 +318,15 @@ void FrozenSearch::check_gas_path(NozzleRequest path,const NozzleResult& throat,
             sample=solve_nozzle(cold,data);
             warn("Frex. Для проверки фаз вблизи горла поиск повторён от 300 К.");
         }
-        verify(sample.exit.tp_result);
+        verify(sample.exit.tp_result,index);
         return sample;
     };
     const double ratio=std::log(throat.chamber.pressure_Pa/exit.pressure_Pa);
-    for(int i=1;i<10;++i)probe(exit.pressure_Pa*std::exp(ratio*i/10));
+    for(int i=1;i<pressure_steps;++i)probe(exit.pressure_Pa*std::exp(ratio*i/pressure_steps),i);
+    for(double fraction:phase_minima(margins)) {
+        const double pressure=exit.pressure_Pa*std::exp(ratio*fraction);
+        if(pressure>exit.pressure_Pa && pressure<throat.chamber.pressure_Pa)probe(pressure);
+    }
     if(!check_sound)return;
     const auto offset=[&](double delta){return probe(exit.pressure_Pa*std::exp(delta));};
     if(!frozen_sound) {
