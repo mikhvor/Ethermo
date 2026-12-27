@@ -201,6 +201,23 @@ def check_segmented_chambers(mode):
                 assert section["exit_state"]["pressure_Pa"] == pa
                 assert abs(section["exit_state"]["temperature_K"] - ref["exit_state"]["temperature_K"]) < .001
                 assert math.isclose(section["velocity_m_s"], ref["velocity_m_s"], rel_tol=1e-6)
+        # No species cover the band above 20000 K. An unverified band
+        # makes even a gas-only Frex solution partial, without losing exits.
+        wide = solve(pair, "partial", (1000, 25000))
+        assert wide["status"] == "partial"
+        assert any("20000–25000 К проверен не полностью" in w and
+                   "Нет подходящих веществ" in w for w in wide["warnings"]), wide["warnings"]
+        assert abs(check_composition(pair, wide)["temperature_K"] - 2000) < .001
+        assert len(wide["nozzle"]["sections"]) == 2
+        for section, ref in zip(wide["nozzle"]["sections"], baseline):
+            assert abs(section["exit_state"]["temperature_K"] - ref["exit_state"]["temperature_K"]) < .001
+        if not mode:
+            # At 250 K Ar has data but there is no carrier for Na.
+            cold = solve(pair, "partial", (250, 4000))
+            assert any("250–300 К проверен не полностью" in w and "элементом Na" in w and
+                       "моль/кг" in w for w in cold["warnings"]), cold["warnings"]
+            assert len(cold["nozzle"]["sections"]) == 2
+
         # Na2 changes fits at 1000 K even when all species cover the bounds.
         across_join = solve(pair, ("complete", "partial"), (500, 2300))
         check_composition(pair, across_join)

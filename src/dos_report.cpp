@@ -1148,6 +1148,18 @@ std::unique_ptr<DosJob> skip_missing_gases(const DosJob& job,const std::vector<S
 }
 
 namespace {
+std::array<bool,element_count> candidate_coverage(const std::vector<std::string>& names,
+        const std::vector<Species>& data,const CalculationBudget& budget) {
+    const std::set<std::string> candidates(names.begin(),names.end());
+    std::array<bool,element_count> covered{};
+    for(const auto& row:data) {
+        budget.checkpoint();
+        if(!candidates.count(row.name))continue;
+        for(std::size_t e=0;e<covered.size();++e)if(row.atoms[e]>0)covered[e]=true;
+    }
+    return covered;
+}
+
 std::string unassigned_element(std::size_t e,double amount) {
     std::ostringstream text;
     text.imbue(std::locale::classic());
@@ -6929,13 +6941,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                 ordinary_or_fuel_equilibrium(job) && (job.hp || job.uv || job.ps || job.vs) && !interval_selection;
             if(neutral_nasa || fixed_nasa_inverse || neutral_table || constrained_overlay || fixed_nozzle || (has_mx && !point_fixed.empty()) ||
                (constrained_bas && (direct_bas_constraints || inverse_bas || !local_ions.empty()))) {
-                const std::set<std::string> candidates(point.candidates.begin(),point.candidates.end());
-                std::array<bool,element_count> covered{};
-                for(const auto& row:point_data) {
-                    active_selection_budget->checkpoint();
-                    if(!candidates.count(row.name))continue;
-                    for(std::size_t e=0;e<covered.size();++e)if(row.atoms[e]>0)covered[e]=true;
-                }
+                const auto covered=candidate_coverage(point.candidates,point_data,*active_selection_budget);
                 for(std::size_t e=0;e<free_elements.size();++e)if(free_elements[e]>0 && !covered[e]) {
                     const auto detail=unassigned_element(e,free_elements[e]);
                     if(fixed_nozzle)throw std::runtime_error("Сопло. После FIX нет свободного вещества с элементом "+detail);
@@ -7023,9 +7029,20 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                         point.candidates.push_back(row.name);
                 }
                 select_chamber=[&](double lo,double hi) {
-                    auto names=ionized ? automatic_ion_candidates(free_elements,lo,hi,point_selection,point_removed,active_budget,&point_data,point_fixed)
-                                       : automatic_candidates(free_elements,lo,hi,false,point_selection,active_budget);
+                    std::vector<std::string> names;
+                    try {
+                        names=ionized ? automatic_ion_candidates(free_elements,lo,hi,point_selection,point_removed,active_budget,&point_data,point_fixed)
+                                      : automatic_candidates(free_elements,lo,hi,false,point_selection,active_budget);
+                    } catch(const EmptyCandidateSet&) {
+                        throw EmptyCandidateSet("Нет подходящих веществ с данными на всём участке.");
+                    }
                     exclude_candidates(names,point_removed,has_fixed_phases);
+                    // One gas may still be available after another element
+                    // loses its last carrier. Diagnose just this chamber band.
+                    const auto covered=candidate_coverage(names,point_data,*active_budget);
+                    for(std::size_t e=0;e<free_elements.size();++e)if(free_elements[e]>0 && !covered[e])
+                        throw EmptyCandidateSet("В камере нет доступного вещества с элементом "+
+                                                unassigned_element(e,free_elements[e]));
                     return names;
                 };
                 const char* property=job.uv?" V,U":job.vs?" V,S":job.ps?" P,S":" P,I";
