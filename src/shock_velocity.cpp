@@ -119,7 +119,9 @@ ShockVelocityResult calculate_auto(const ShockRequest& input,double jump,const s
  // solve_shock_ps. Electron count cannot exceed total positive charge.
  const double nmax=(inventory/minimum_atoms)*(1+max_positive_charge)*(1+1e-8);
  const double q=(nmax*gas_constant*input.maximum_K)/input.initial_volume_m3_kg;
- const double d=(jump/input.initial_volume_m3_kg)*jump;
+ // Use the same operation order as the pressure bracket check in
+ // calculate_manual. A one-ULP difference can cancel nextafter below.
+ const double d=(jump*jump)/input.initial_volume_m3_kg;
  const double p=input.initial_pressure_Pa,scale=std::max({p,q,d});
  if(!std::isfinite(nmax)||nmax<=0||!std::isfinite(q)||q<=0||!std::isfinite(d)||d<=0||!std::isfinite(scale)||scale<=0)
   throw std::runtime_error("Automatic shock pressure bound is unrepresentable");
