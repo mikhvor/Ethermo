@@ -655,6 +655,18 @@ std::vector<ElementVector> nosol_bas_inventories(const DosJob& job) {
         if(!fixed.electron && !nosol_alkali_feed(fixed.atoms))return {};
     auto feeds=bas_inventories(job);
     const auto other=[](const auto& feed){return !nosol_alkali_feed(feed);};
+    // A metal in FIX can be present only in a mixed NASA row. In that
+    // case no alkali-only row can satisfy the balance, and its limited
+    // BAS directory cannot resolve the fixed name for the mixed row.
+    const auto compatible=[&](const auto& feed) {
+        return std::all_of(job.fixed_species.begin(),job.fixed_species.end(),[&](const auto& fixed) {
+            return fixed.electron || dos_species_compatible(fixed.atoms,feed);
+        });
+    };
+    if(!job.fixed_species.empty() &&
+       std::any_of(feeds.begin(),feeds.end(),[&](const auto& feed){return other(feed) && compatible(feed);}) &&
+       std::none_of(feeds.begin(),feeds.end(),[&](const auto& feed){return !other(feed) && compatible(feed);}))
+        return {};
     feeds.erase(std::remove_if(feeds.begin(),feeds.end(),other),feeds.end());
     return feeds;
 }

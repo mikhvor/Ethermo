@@ -6578,6 +6578,44 @@ void check_nosol_alkali(const std::filesystem::path& path) {
                   std::abs(fixed.points.at(1).uv_result.value().tv_result.temperature_K-1557.59466)<.001,
                   "NoSol inverse FIX changed between NASA and BAS");
         }
+        // The BAS directory for pure K cannot determine which constraints
+        // apply to a neighboring Na/Ar row in the NASA liquid snapshot.
+        for(const std::string coord:{"V=1","P=.1"}) {
+            const std::string base=std::string(ion?"<Ion<NoSol>":"<Noion<NoSol>")+coord+",T=1000,";
+            // Adding a compatible pure Na feed must keep BAS available to it.
+            const auto three=run(prepare(coord+",T=1000,(N0%K),(N1%Na),(N2%Ar),N0=100,0,0,N1=0,80,100,N2=0,20,0,FIX=Na-.1;"));
+            check(three.points.size()==3 && !three.points[0].error.empty() &&
+                  three.points[1].catalog==DosPoint::Catalog::nasa && three.points[2].catalog==DosPoint::Catalog::bas &&
+                  amount(direct_state(three.points[1]),"Na")==.1 && amount(direct_state(three.points[2]),"Na")==.1,
+                  "NoSol FIX displaced the BAS model for compatible pure Na");
+            for(const std::string op:{"DEL=K*Na","DEL=K*Na,Na2","FIX=K*Na-.1","FIX=Na-.1"}) {
+                const auto ref=execute_dos(parse_dos(base+"(80%Na),(20%Ar),"+op+";"),{},nasa_species());
+                const auto& expected=ref.points.at(0);
+                for(const bool reverse:{false,true}) {
+                    const auto columns=reverse ? "N0=0,100,N1=80,0,N2=20,0" : "N0=100,0,N1=0,80,N2=0,20";
+                    auto job=parse_dos(base+"(N0%K),(N1%Na),(N2%Ar),"+columns+","+op+";");
+                    apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+                    const auto grid=execute_dos(job,{},nasa_species());
+                    const auto& pure=grid.points.at(reverse?1:0);
+                    const auto& mixed=grid.points.at(reverse?0:1);
+                    check(grid.points.size()==2 && mixed.error.empty() && mixed.candidates==expected.candidates &&
+                          direct_state(mixed).properties.enthalpy_J==direct_state(expected).properties.enthalpy_J,
+                          "NoSol Na/Ar affected by adjacent K-only directory");
+                    if(op.front()=='F') {
+                        check(pure.error.find("FIX")!=std::string::npos && pure.error.find("Na")!=std::string::npos &&
+                              amount(direct_state(mixed),op=="FIX=Na-.1"?"Na":"Na(L)")==.1,
+                              "NoSol failed to isolate an infeasible FIX");
+                    } else {
+                        check(pure.error.empty() && pure.catalog==DosPoint::Catalog::bas &&
+                              mixed.catalog==DosPoint::Catalog::nasa,"NoSol DEL changed the alkali source");
+                        for(const auto& a:direct_state(mixed).amounts)
+                            check(a.name!="Na(L)" && (op=="DEL=K*Na" || a.name!="Na2"),
+                                  "NoSol DEL left a product active in the mixed feed");
+                    }
+                    check(!dos_report(grid).empty() && !dos_json(grid).empty(),"NoSol mixed constraint report");
+                }
+            }
+        }
         // The middle feed has no atoms. Reusing the same temperature
         // must not apply the helium mixture's NASA model to pure sodium.
         for(const std::string coord:{"V=1","P=.1"}) {

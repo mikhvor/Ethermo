@@ -1080,6 +1080,7 @@ bool consecutive_phases(std::vector<std::string>& names,const std::vector<Specie
 struct BasFallback {
     const ElementVector* feed;
     const std::vector<Species>& identities;
+    bool nosol_liquids{};
 };
 
 }
@@ -1287,6 +1288,13 @@ void resolve_dos_species(const DosJob& job,const std::vector<Species>& data,DosR
         const bool absent_here=fallback && fallback->feed && !excluded.electron &&
                                !dos_species_compatible(excluded.atoms,*fallback->feed);
         const auto* catalog=absent ? &inactive : absent_here ? &fallback->identities : &data;
+        // An inactive BAS identity for an alkali-only feed can be an
+        // active NASA liquid in another composition, e.g. Na(c) -> Na(L).
+        if(absent && fallback && fallback->nosol_liquids && !absent_here && excluded.condensed &&
+           std::any_of(data.begin(),data.end(),[&](const auto& row) {
+               checkpoint();
+               return !row.synthetic && del_matches(row,excluded,true);
+           }))catalog=&data;
         // An excluded BAS gas need not exist in NASA. Keep its verified
         // identity in the common report, without requiring a NASA fit.
         const bool nasa=is_nasa_catalog(data) || (job.installed_astra_overlay && !job.incomp_base);
@@ -6653,7 +6661,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                     // Resolve K* against the liquid snapshot, not NASA's
                     // untransformed solid and liquid alternatives.
                     DosResult resolved;
-                    const BasFallback bas{&point_elements,resolution_data};
+                    const BasFallback bas{&point_elements,resolution_data,true};
                     resolve_dos_species(job,nasa_liquids->species,resolved,active_selection_budget,&bas);
                     point.warnings.insert(point.warnings.end(),resolved.warnings.begin(),resolved.warnings.end());
                     auto excluded=expanded_exclusions(resolved);
