@@ -2172,9 +2172,11 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                 const bool unused_hot_join=unchanged_gases && automatic && !table_nozzle &&
                     chamber.temperature_K<6000 && opts.t_max>=6000 &&
                     std::none_of(chamber.amounts.begin(),chamber.amounts.end(),[](const auto& a){return a.condensed;});
+                // Check private tables up to this chamber, independently of
+                // other temperatures in the series and any hotter search bound.
                 const double nozzle_maximum=(nasa_inverse_path || hot_chamber || outlet_only || condensed_outlet ||
                                              unused_hot_join) ? chamber.temperature_K :
-                    job.astra_overlay_database ? std::min(opts.t_max,chamber.temperature_K) : opts.t_max;
+                    table_nozzle ? std::min(opts.t_max,chamber.temperature_K) : opts.t_max;
                 if(hot_chamber)point.warnings.push_back("Сопло. Верхняя граница поиска поднята с 4000 К до температуры камеры "+
                                                         std::to_string(chamber.temperature_K)+" К.");
                 if(outlet_only && !job.ps && !job.uv && !job.vs)

@@ -10,8 +10,8 @@ exe = Path(sys.argv[1]).resolve()
 pairs = ("V=2,T=2000", "V=2,U=469.253", "P=.208137,S=4.71394", "V=2,S=4.71394")
 
 
-def run(pair, request, mode="", expected="complete", feed="[Ar]=1", args=(), ion="Noion"):
-    source = f"<{ion}{mode}>{pair},{request},{feed};"
+def run(pair, request, mode="", expected="complete", feed="[Ar]=1", args=(), ion="Noion", *, table=""):
+    source = f"<{ion}{mode}>{pair},{request},{feed};{table}"
     path.write_text(source, encoding="utf-8")
     result = subprocess.run([exe, "--dos-file", path, *args], capture_output=True, cwd=path.parent)
     assert result.returncode in (0, 3), (source, result.stderr, result.stdout)
@@ -83,6 +83,27 @@ def check_pressures(point, status, pressures, rejected=()):
                 assert entry["status"] == "ok" and entry["section_index"] == pressures.index(pressure)
             else:
                 assert entry["status"] == "error" and entry["error"]
+
+
+def check_private_chamber_limits():
+    # The upper end of a search interval is not a downstream state.
+    # An out-of-range inlet must still fail, without affecting its neighbors.
+    for table, axis, request, outlets in (
+            ("Inbibl", "P=.2", "PA=KP,.1", (1518.408, 1366.567)),
+            ("Incomp", "V=2", "FOTH=1.5", (879.883, 791.895)),
+            ("Incomp", "P=.2", "DOTH=1.2", (912.844, 821.560))):
+        for flow, freeze in (("", ""), ("<Frex", ""), ("<Frex", ",Tfr=1700")):
+            mode = flow + "<" + table
+            pair = axis + ",T=2000,6500,1800"
+            records = "\nAr,300,2200,50,5,0,0,0,0,0,0;\nENDEND"
+            for args in ((), ("--candidates", "Ar", "--t-min", "300", "--t-max", "4000")):
+                first, missing, last = run(pair, request + freeze, mode, "partial", args=args, table=records)
+                assert missing["status"] == "error" and "Ar" in missing["error"]
+                assert "nozzle" not in missing
+                for point, expected in zip((first, last), outlets):
+                    assert point["status"] == "ok" and point["candidates"] == ["Ar"]
+                    outlet = point["nozzle"]["sections"][-1]["exit_state"]
+                    assert abs(outlet["temperature_K"] - expected) < .002
 
 
 def check_nosol_carbon_grid():
@@ -426,6 +447,7 @@ def saturation(control, mode="", expected=None, feed="Na", volume=2, t=1000, ion
 
 with tempfile.TemporaryDirectory() as directory:
     path = Path(directory) / "nozzle.inp"
+    check_private_chamber_limits()
     check_nosol_carbon_grid()
     check_graphite_alkali()
     check_vapor_inlet()
