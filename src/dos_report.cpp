@@ -5927,6 +5927,18 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
         }
     }
     auto removed=expanded_exclusions(result);
+    // BAS can resolve a DEL name in the directory even if no feed can
+    // form that species. Keep the name in the report, but the Shock
+    // segment planner requires every exclusion to exist in its catalog.
+    const bool inactive_shock_del=job.shock && !job.inactive_bas_exclusions.empty();
+    if(inactive_shock_del) {
+        removed.erase(std::remove_if(removed.begin(),removed.end(),[&](const auto& name){
+            const auto matches=[&](const auto& row){return row.name==name;};
+            return std::any_of(job.inactive_bas_exclusions.begin(),job.inactive_bas_exclusions.end(),matches) &&
+                   std::none_of(data.begin(),data.end(),matches);
+        }),removed.end());
+    }
+    const auto& ws_exclusions=inactive_shock_del ? removed : result.excluded_species;
     // A replacement may mask an underlying NASA phase. Keep it out
     // of automatic selection even when the point uses its other name.
     if(nasa_overlay)for(const auto& name:result.excluded_species) {
@@ -6071,7 +6083,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
             try {
                 result.options.candidates=!mx_variable_gases.empty() ?
                     mx_interval_union(selection_elements,selection_min,selection_max,job.ionized,selection,mx_variable_gases,selection_budget)
-                    : ws_auto ? automatic_ws_gas_candidates(selection_elements,selection_min,selection_max,job.ionized,selection,result.excluded_species,selection_budget,data,result.fixed_species)
+                    : ws_auto ? automatic_ws_gas_candidates(selection_elements,selection_min,selection_max,job.ionized,selection,ws_exclusions,selection_budget,data,result.fixed_species)
                     : job.ionized ? automatic_ion_candidates(selection_elements,selection_min,selection_max,selection,removed,selection_budget,&data,result.fixed_species)
                                   : automatic_candidates(selection_elements,selection_min,selection_max,false,selection,selection_budget);
                 apply_exclusions(result.options.candidates);
@@ -6510,7 +6522,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                 // attempting a direct calculation. A failed direct solve must
                 // never be reinterpreted as a reason to change phase sets.
                 const auto [lo,hi]=shock_gas_range(free_elements,*active_budget);
-                auto coverage=automatic_ws_gas_candidates(free_elements,lo,hi,job.ionized,selection,result.excluded_species,active_budget,data,point_fixed);
+                auto coverage=automatic_ws_gas_candidates(free_elements,lo,hi,job.ionized,selection,ws_exclusions,active_budget,data,point_fixed);
                 apply_exclusions(coverage);
                 // Even with complete gas coverage, an available condensed
                 // phase requires a separate equilibrium on each interval.
@@ -6562,7 +6574,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                 try {
                     point.candidates=!mx_variable_gases.empty() ?
                         mx_interval_union(free_elements,lo,hi,job.ionized,point_selection,mx_variable_gases,active_selection_budget)
-                        : ws_auto ? automatic_ws_gas_candidates(free_elements,lo,hi,job.ionized,selection,result.excluded_species,active_selection_budget,data,point_fixed)
+                        : ws_auto ? automatic_ws_gas_candidates(free_elements,lo,hi,job.ionized,selection,ws_exclusions,active_selection_budget,data,point_fixed)
                         : job.ionized && !electron_only ? automatic_ion_candidates(free_elements,lo,hi,point_selection,point_removed,active_selection_budget,complete_catalog,point_fixed)
                         : automatic_candidates(free_elements,lo,hi,false,point_selection,active_selection_budget);
                     apply_exclusions(point.candidates);
@@ -7681,9 +7693,9 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                 request.allow_negligible_traces=automatic;
                 request.trace_probes=&shock_traces;
                 #ifdef ETHERMO_DOS_SHOCK_TESTING
-                auto diagnostic=testing::shock_segment_override ? testing::shock_segment_override() : search_shock_segments(request,prepared.shock_target,result.excluded_species,data,*active_budget);
+                auto diagnostic=testing::shock_segment_override ? testing::shock_segment_override() : search_shock_segments(request,prepared.shock_target,ws_exclusions,data,*active_budget);
                 #else
-                auto diagnostic=search_shock_segments(request,prepared.shock_target,result.excluded_species,data,*active_budget);
+                auto diagnostic=search_shock_segments(request,prepared.shock_target,ws_exclusions,data,*active_budget);
                 #endif
                 // Only internally interrupted searches may retain roots already
                 // committed by the search before it stopped. A completed search

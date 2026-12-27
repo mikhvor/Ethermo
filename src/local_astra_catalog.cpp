@@ -244,7 +244,12 @@ void load_inactive_exclusions(DosJob& job,std::string_view bytes,const std::vect
     std::vector<ElementVector> absent;
     std::vector<const DosExclusion*> requested;
     for(const auto& entry:job.exclusions) {
-        if(entry.electron || (neutral_only && entry.charge))continue;
+        // Shock still resolves DEL against the installed directory in
+        // Noion. A disabled ion cannot occur in the neutral fit selection,
+        // even when all of its elements are present.
+        if(entry.electron)continue;
+        const bool disabled_ion=neutral_only && entry.charge;
+        if(disabled_ion && !job.shock)continue;
         if(job.astra_overlay_database && job.astra_user_species &&
            std::any_of(job.astra_user_species->begin(),job.astra_user_species->end(),[&](const auto& row){
                return row.atoms==entry.atoms && row.condensed==entry.condensed && row.charge==entry.charge;
@@ -254,7 +259,7 @@ void load_inactive_exclusions(DosJob& job,std::string_view bytes,const std::vect
                 // Retain these BAS-only identities across a switch to NASA.
                 return row.condensed && row.atoms==entry.atoms && row.name!="H2O2(c)" && row.name!="N2H4O3(c)";
             }))continue;
-        } else if(std::any_of(inventories.begin(),inventories.end(),[&](const auto& feed){
+        } else if(!disabled_ion && std::any_of(inventories.begin(),inventories.end(),[&](const auto& feed){
             return dos_species_compatible(entry.atoms,feed);
         }))continue;
         absent.push_back(entry.atoms);

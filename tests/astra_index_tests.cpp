@@ -1257,6 +1257,7 @@ void check_incomp_tables(const std::filesystem::path& path={}) {
         if(!path.empty())apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
         DosOptions options;
         options.candidates=names;
+        options.shock_temperature_auto=bool(job.shock_velocity_m_s);
         return execute_dos(job,options,nasa_species());
     };
     const auto amounts=[](const DosResult& report) {
@@ -1617,6 +1618,17 @@ void check_incomp_tables(const std::filesystem::path& path={}) {
         check(shock.points.at(0).incomp_bas && shock.points.at(0).shock_result &&
               std::abs(shock.points.at(0).shock_result->tp_result.temperature_K-3054.235)<.02,
               "an inactive peroxide phase blocked the Incomp shock");
+        for(bool ws:{false,true}) {
+            const auto condition=std::string(ws?"WS=500":"PS=.3");
+            const auto with_del=run("<Noion<Shock<Incomp>P=.1,I=600,V=2.5,"+condition+
+                                    ",DEL=N3,K*C,O3"+tail);
+            const auto& point=with_del.points.at(0);
+            check(point.incomp_bas && point.shock_result &&
+                  std::abs(point.shock_result->tp_result.temperature_K-(ws?3340.533:3054.235))<.02 &&
+                  with_del.excluded_species==std::vector<std::string>{"N3","C(c)","O3"} &&
+                  std::find(point.candidates.begin(),point.candidates.end(),"O3")==point.candidates.end(),
+                  "Shock Incomp must filter inactive BAS exclusions but apply DEL=O3");
+        }
     }
     for(const bool volume:{false,true}) {
         const auto prefix=std::string("<Noion<Incomp>")+(volume?"V=1":"P=.1")+",T=1000,";
@@ -6494,6 +6506,33 @@ void check_shock_bas(const std::filesystem::path& path) {
         const auto missing=run(ag+"(N0%Ar),(N1%Lu),N0=100,0,N1=0,100;");
         check(missing.points.at(1).error.find(ws?"WS:":"PS:")!=std::string::npos,
               "missing gas data diagnostic names the wrong Shock condition");
+        // A directory-only identity is a valid DEL, but is absent from
+        // the smaller catalog used to plan PS and WS temperature bands.
+        const auto ni=prefix+condition+",(98%Ar),(2%Ni)";
+        const auto inactive=run(ni+",DEL=N3,K*C;");
+        check(inactive.excluded_species==std::vector<std::string>{"N3","C(c)"} &&
+              inactive.points.at(0).catalog==Catalog::bas &&
+              matches(inactive.points.at(0),ws?2275.764:2191.462),
+              "inactive BAS exclusions must not block Shock");
+        const auto disabled=run(ni+",DEL=+1*Ar,+1*N;");
+        check(disabled.excluded_species==std::vector<std::string>{"Ar+","N+"} &&
+              disabled.points.at(0).catalog==Catalog::bas &&
+              matches(disabled.points.at(0),ws?2275.764:2191.462) &&
+              disabled.points.at(0).candidates==inactive.points.at(0).candidates,
+              "a disabled ion must not move Noion Shock to NASA");
+        const auto selected=run(ni+",DEL=Ni;");
+        const auto mixed=run(ni+",DEL=N3,Ni;");
+        const auto& after=mixed.points.at(0);
+        check(mixed.excluded_species==std::vector<std::string>{"N3","Ni"} &&
+              selected.points.at(0).shock_result && after.catalog==Catalog::bas &&
+              matches(after,selected.points.at(0).shock_result->tp_result.temperature_K) &&
+              std::find(after.candidates.begin(),after.candidates.end(),"Ni")==after.candidates.end() &&
+              amount(after.shock_result->tp_result,"Ni(c)")>0,
+              "an inactive Shock DEL must not mask an active gas exclusion");
+        const auto variable=run(prefix+condition+",(N0%Ar),(N1%Ni),N0=100,98,N1=0,2,DEL=N3;");
+        check(variable.points.size()==2 && variable.points[0].catalog==Catalog::bas &&
+              variable.points[1].catalog==Catalog::bas && matches(variable.points[1],ws?2275.764:2191.462),
+              "an inactive Shock DEL must not change the source in a series");
         const auto al=run(prefix+condition+",(98%Ar),(2%Al),DEL=Al;");
         const auto& p=al.points.at(0);
         check(al.status=="partial" && p.catalog==Catalog::bas && al.job.local_astra_catalog_sha256 &&
