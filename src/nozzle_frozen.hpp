@@ -5,6 +5,7 @@
 #include <optional>
 #include <functional>
 #include <map>
+#include <string_view>
 namespace ethermo {
 // The frozen composition includes every phase present at the freeze point.
 // Only the gas contributes to volume. Extensive values use the request's mass basis.
@@ -19,7 +20,11 @@ struct FrozenFlowOptions {
     std::vector<NozzleAreaGap>* area_gaps{}; // Opt in to independent DOS area targets.
     FrozenPressureErrors* pressure_errors{}; // Pa, only requested pressure sections.
 
-    // Keep a discontinuity downstream of freezing local to the requested
+    // Only set when Tfr is unreachable and the equilibrium fit has
+    // a verified discontinuity at the lower end of the search.
+    std::string_view equilibrium_fit_limit{};
+
+    // Keep a discontinuity on the way to an outlet local to the requested
     // outlet. Never suppress a failed path to the throat, a numerical
     // error, a cancellation, or a failed internal pressure probe.
     template<class Append>
@@ -28,6 +33,10 @@ struct FrozenFlowOptions {
         catch(const FrozenFitLimit& e) {
             if(!pressure_errors)throw;
             pressure_errors->emplace(pressure_Pa,e.what());
+        }
+        catch(const PSEntropyBelowRange&) {
+            if(!pressure_errors || equilibrium_fit_limit.empty())throw;
+            pressure_errors->emplace(pressure_Pa,equilibrium_fit_limit);
         }
     }
 };

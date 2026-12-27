@@ -2326,6 +2326,10 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                 if(frozen_gas_path && has_tfr && search.equilibrium_floor_K &&
                    (*job.freeze_temperature_K<search.equilibrium_floor_K || *job.freeze_temperature_K>chamber.temperature_K))
                     phase_limit=fit_limit;
+                if(!phase_limit.empty() && !has_ratio && nozzle_conditions.size()>1) {
+                    frozen_options.pressure_errors=&pressure_errors;
+                    frozen_options.equilibrium_fit_limit=phase_limit;
+                }
                 std::optional<std::vector<NozzleAreaGap>> manual_gaps;
                 const auto temperature_limited=[&] {
                     return std::any_of(area_gaps.begin(),area_gaps.end(),[](const auto& gap){return gap.temperature_limited;});

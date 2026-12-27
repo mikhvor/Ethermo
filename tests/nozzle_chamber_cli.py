@@ -313,6 +313,20 @@ def check_frex_gas_bounds():
     # This applies to the automatic 300 K retry and explicit bounds.
     for bounds in (None, (500, 2300)):
         for tfr in (900, 2400):
+            for pressures in (".15,.02", ".02,.15", "KP,.15,.02", ".02,KP,.15", ".02,.15,.02,.15"):
+                point = solve(vt, f"PA={pressures},Tfr={tfr}", bounds, "partial")
+                entries = point["nozzle_condition_results"]
+                sections = point["nozzle"]["sections"]
+                assert len(entries) == len(pressures.split(","))
+                assert len(sections) == pressures.count(".15") + pressures.count("KP")
+                for target, entry in zip(pressures.split(","), entries):
+                    if target == ".02":
+                        assert entry["status"] == "error"
+                        assert "Na2" in entry["error"] and "1000" in entry["error"]
+                    else:
+                        assert entry["status"] == "ok"
+                        state = sections[entry["section_index"]]["exit_state"]
+                        assert abs(state["temperature_K"] - (1502.23 if target == "KP" else 1705.97)) < .02
             for kind, expected in (("FOTH", 1214.07), ("DOTH", 1089.38)):
                 for values, i in (("1.1,2", 0), ("2,1.1", 1)):
                     point = solve(vt, f"{kind}={values},Tfr={tfr}", bounds, "partial")
@@ -323,6 +337,17 @@ def check_frex_gas_bounds():
                     throat, outlet = point["nozzle"]["sections"]
                     assert abs(throat["exit_state"]["temperature_K"] - 1502.23) < .02
                     assert abs(outlet["exit_state"]["temperature_K"] - expected) < .02
+
+        # A failed pressure stays local even if the remaining request
+        # is the throat or an invalid pressure precedes a valid one.
+        for pressures in (".02,KP", ".02,.3,.15"):
+            flow = solve(vt, f"PA={pressures},Tfr=900", bounds, "partial")
+            entries = flow["nozzle_condition_results"]
+            assert all(e["status"] == "error" for e in entries[:-1])
+            assert entries[-1]["status"] == "ok" and entries[-1]["section_index"] == 0
+            assert len(flow["nozzle"]["sections"]) == 1
+        failed = solve(vt, "PA=.02,.01,Tfr=900", bounds, "failed")
+        assert "Na2" in failed["error"] and "nozzle" not in failed
 
         # Above the chamber Tfr is not reached. A cold trial containing
         # liquid must not hide a warmer equilibrium exit.

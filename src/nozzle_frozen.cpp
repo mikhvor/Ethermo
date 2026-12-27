@@ -509,12 +509,12 @@ FrozenTemperatureSections temperature_sections(const NozzleRequest& original,dou
  if(tfr>t0 || ((options.condensed || options.search) && tfr<r.minimum_K) ||
     (options.search && tfr<options.search->equilibrium_floor_K) || unavailable) {
   if(locate_only)return result;
-  for(double p:pressures) {
+  for(double p:pressures)options.append_pressure(p,[&] {
    auto exit=evaluate(p);
    if(tfr<t0 && exit.exit.tp_result.temperature_K<=tfr)
     throw std::runtime_error("Frex. Равновесный выход не выше недоступной температуры Tfr.");
    result.sections.push_back({std::move(exit),{}});
-  }
+  });
   result.warnings.push_back("Tfr is outside the accessible temperature interval. Requested exits remain in equilibrium.");return result;
  }
  // Close to the chamber, the velocity at the freeze point is not resolved
