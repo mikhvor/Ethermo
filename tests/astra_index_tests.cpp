@@ -6150,6 +6150,65 @@ void check_dos_examples(const std::filesystem::path& path) {
             check(std::abs(residual)<=1e-8,"EXAMPLE2 element balance");
     }
 
+    // The small gap between sodium fits forces just the middle FUEL/OX
+    // point onto NASA. FIX must follow the active phase in that catalog.
+    for(const std::string axis:{"P=.1","V=1"}) {
+        const auto base="<Noion>"+axis+",T=371,371.01,371.02,FUEL=(Na1";
+        for(const std::string element:{"C","K","Mg"}) {
+            const std::string phase=element=="C"?"C(gr)":element=="K"?"K(L)":"Mg(cr)";
+            const auto input=base+element+"1Ar),OX=(O2),ALPHA=1,"+
+                (element=="C"?"DEL=Na2,":"")+"FIX=K*"+element+"-.1"+(element=="Mg"?",Na-.01;":";");
+            const auto series=run(input);
+            const auto nasa=execute_dos(parse_dos(input),{},nasa_species());
+            check(series.points.size()==3 && nasa.points.size()==3 &&
+                  series.fixed_species.at(0).first==element+"(c)","FUEL/OX lost shared BAS assignment");
+            for(size_t i:{0u,2u}) {
+                const auto& p=series.points[i];
+                check(p.catalog==DosPoint::Catalog::bas && p.fixed_species.empty() &&
+                      std::abs(amount(direct_state(p),element+"(c)")-.1)<1e-12,
+                      "FUEL/OX phase fallback changed a neighboring BAS point");
+            }
+            const auto& p=series.points[1];
+            const auto& state=direct_state(p);
+            const auto& expected=direct_state(nasa.points[1]);
+            check(p.catalog==DosPoint::Catalog::nasa && warned(p,"NASA") &&
+                  p.fixed_species.size()==series.fixed_species.size() && p.fixed_species.at(0).first==phase &&
+                  std::abs(amount(state,phase)-.1)<1e-12 && p.candidates==nasa.points[1].candidates &&
+                  state.properties.enthalpy_J==expected.properties.enthalpy_J && state.pressure_Pa==expected.pressure_Pa,
+                  "FUEL/OX phase FIX differs from direct NASA point");
+            if(element=="Mg")check(std::abs(amount(state,"Na")-.01)<1e-12,"NASA phase fallback lost gas FIX");
+        }
+        const auto single=run("<Noion>"+axis+",T=371.01,FUEL=(Na1K1Ar),OX=(O2),ALPHA=1,FIX=K*K-.1;");
+        check(single.job.local_astra_catalog_source.empty() && single.fixed_species.at(0).first=="K(L)" &&
+              dos_report(single).find("K*K (K(L))")!=std::string::npos &&
+              dos_json(single).find("\"resolved\":\"K(c)\"")==std::string::npos,
+              "NASA-only FUEL/OX header reports unused BAS phase");
+        const auto unavailable=run(base+"C1Ar),OX=(O2),ALPHA=1,FIX=K*Na-.1;");
+        check(unavailable.points.at(1).error.find("Na(c)")!=std::string::npos,
+              "FUEL/OX silently dropped an unavailable mandatory condensate");
+    }
+
+    // Exercise both modes with a shorter Ar fit in a private copy. A
+    // valid Na(c) constraint should not become a free or missing Na(L).
+    for(const std::string mode:{"<Ion>","<Noion>"})for(const std::string axis:{"P=.1","V=1"}) {
+        auto job=parse_dos(mode+axis+",T=350,600,350,[Na]=1,[Ar]=5,FIX=K*Na-.25;");
+        apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+        auto& snapshot=job.ionized?job.ionized_bas_species:job.astra_user_species;
+        check(bool(snapshot),"missing BAS phase fallback fixture");
+        auto shortened=std::make_shared<std::vector<Species>>(*snapshot);
+        for(auto& row:*shortened)if(row.name=="Ar")row.intervals.back().maximum_K=500;
+        snapshot=shortened;
+        const auto report=execute_dos(job,{},nasa_species());
+        const auto& p=report.points.at(1);
+        check(std::abs(amount(direct_state(report.points.at(0)),"Na(c)")-.25)<1e-12 &&
+              std::abs(amount(direct_state(report.points.at(2)),"Na(c)")-.25)<1e-12 &&
+              std::abs(amount(direct_state(p),"Na(L)")-.25)<1e-12 && warned(p,"NASA"),
+              "phase fallback lost Na FIX or changed a neighboring state");
+        if(job.ionized)check(std::any_of(p.ion_species_sources.begin(),p.ion_species_sources.end(),
+                [](const auto& fit){return fit.species=="Na(L)" && fit.source=="NASA9_pinned";}),
+                "ion source report lost the fixed NASA liquid");
+    }
+
     // BAS has the nitrate ion, but only NASA has the neutral NO3 gas.
     for(const std::string mode:{"<Ion>","<Noion>"})for(const std::string axis:{"P=.1","V=1"}) {
         const auto base=mode+axis+",T=2500,3500,FUEL=(H2),OX=(N1O2),ALPHA=1,FIX=";

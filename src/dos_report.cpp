@@ -1081,6 +1081,7 @@ struct BasFallback {
     const ElementVector* feed;
     const std::vector<Species>& identities;
     bool nosol_liquids{};
+    bool select_fixed_phase{};
 };
 
 }
@@ -1257,11 +1258,12 @@ void resolve_dos_species(const DosJob& job,const std::vector<Species>& data,DosR
             }
             throw std::runtime_error(message);
         }
-        const bool nasa_del=fallback && is_nasa_catalog(catalog) && std::string_view(operation)=="DEL";
+        const bool nasa_phases=fallback && is_nasa_catalog(catalog) &&
+            (std::string_view(operation)=="DEL" || fallback->select_fixed_phase);
         if(matches.size()>1 && excluded.condensed && !excluded.charge &&
            (is_nasa_catalog(catalog) || job.astra_overlay_database) &&
            (ordinary_or_fuel_equilibrium(job) || !job.mixtures.empty()) &&
-           (nasa_del || (!job.astra_user_database && !job.ionized_bas_species)) && consecutive_phases(matches,catalog)) {
+           (nasa_phases || (!job.astra_user_database && !job.ionized_bas_species)) && consecutive_phases(matches,catalog)) {
             result.condensed_phases.emplace(matches.front(),matches);
             return matches.front();
         }
@@ -1368,6 +1370,18 @@ std::vector<std::string> expanded_exclusions(const DosResult& resolved) {
         else names.insert(names.end(),it->second.begin(),it->second.end());
     }
     return names;
+}
+
+// A prescribed condensate consumes its atoms once. No alternative
+// phase of the same product may enter the free equilibrium.
+bool exclude_fixed_phases(const DosResult& resolved,std::vector<std::string>& removed) {
+    const auto count=removed.size();
+    for(const auto& entry:resolved.fixed_species) {
+        const auto group=resolved.condensed_phases.find(entry.first);
+        if(group==resolved.condensed_phases.end())continue;
+        removed.insert(removed.end(),group->second.begin(),group->second.end());
+    }
+    return removed.size()!=count;
 }
 
 void select_fixed_phases(DosPoint& point,const DosResult& resolved,const std::vector<Species>& data,
@@ -4674,7 +4688,8 @@ void record_bas_sources(DosPoint& point,const std::vector<Species>& data,double 
         else point.astra_intervals.push_back({name,range->minimum_K,range->maximum_K,true,{}});
     };
     for(const auto& name:point.candidates)record(name);
-    for(const auto& fixed:result.fixed_species)record(fixed.first);
+    const auto& fixed_species=point.fixed_species.empty()?result.fixed_species:point.fixed_species;
+    for(const auto& fixed:fixed_species)record(fixed.first);
 }
 }
 #ifdef ETHERMO_DOS_SHOCK_TESTING
@@ -6157,15 +6172,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
     if(fixed_volume)
         result.warnings.push_back("FIX: заданный объём относится только к газу. Собственный объём фиксированного конденсата неизвестен и не учитывается.");
     const bool phase_search=!interval_selection && !inverse_overlay_mx && (job.hp || job.ps || (fixed_volume && (job.uv || job.vs))) && !result.condensed_phases.empty();
-    // FIX consumes its amount once, but no other phase of that condensate
-    // may re-enter the free inventory during a temperature sweep.
-    bool has_fixed_phases=false;
-    for(const auto& entry:result.fixed_species) {
-        const auto group=result.condensed_phases.find(entry.first);
-        if(group==result.condensed_phases.end())continue;
-        has_fixed_phases=true;
-        removed.insert(removed.end(),group->second.begin(),group->second.end());
-    }
+    const bool has_fixed_phases=exclude_fixed_phases(result,removed);
     const auto inventory_for=[&](const ElementVector& input) {return dos_fixed_inventory(input,result.fixed_species,resolution_data);};
     const auto apply_exclusions=[&](std::vector<std::string>& names) {
         exclude_candidates(names,removed,has_fixed_phases);
@@ -6622,11 +6629,13 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
             const bool plain_overlay_fallback=use_nasa && table_del && incomp_bas;
             const bool constrained_fallback=constrained_bas && (use_nasa || (ion_bas && local_ions.empty()));
             if(constrained_fallback || plain_overlay_fallback || (use_nasa && job.mx_catalog && filter_catalog)) {
-                // A report has a single set of resolved DEL/FIX names. A
-                // fallback must not silently reintroduce a phase under an
-                // alias, for example C(gr) in place of C(c).
+                // The shared report retains BAS names. Only the current
+                // direct point can resolve an alias such as C(c) -> C(gr).
+                const bool direct_fix=automatic && constrained_fallback && !job.fixed_species.empty() &&
+                    !job.hp && !job.uv && !job.ps && !job.vs;
                 DosResult fallback;
-                const BasFallback bas{&*prepared.elements,plain_overlay_fallback ? table_del_identities : resolution_data};
+                BasFallback bas{&*prepared.elements,plain_overlay_fallback ? table_del_identities : resolution_data};
+                bas.select_fixed_phase=direct_fix;
                 resolve_dos_species(job,equilibrium_nasa,fallback,active_selection_budget,&bas);
                 point.warnings.insert(point.warnings.end(),fallback.warnings.begin(),fallback.warnings.end());
                 const auto& original=result.excluded_species;
@@ -6636,12 +6645,30 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                     if(original[j]!=alternate[j])
                         matched=automatic && j<job.exclusions.size() &&
                                 same_condensate_constraint(job.exclusions[j],original[j],alternate[j]);
-                if(!matched || fallback.fixed_species!=result.fixed_species)
+                const bool changed=fallback.fixed_species!=result.fixed_species;
+                if(changed) {
+                    matched=matched && direct_fix && fallback.fixed_species.size()==result.fixed_species.size();
+                    for(size_t j=0;matched && j<result.fixed_species.size();++j) {
+                        const auto& from=result.fixed_species[j];
+                        const auto& to=fallback.fixed_species[j];
+                        matched=from.second==to.second && (from.first==to.first ||
+                            same_condensate_constraint(job.fixed_species.at(j),from.first,to.first));
+                    }
+                }
+                if(!matched)
                     throw std::runtime_error("DEL/FIX: имена веществ в ASTRA.BAS и NASA различаются. Расчёт точки остановлен.");
-                if(alternate!=original || !fallback.condensed_phases.empty()) {
+                if(direct_fix) {
+                    if(!fallback.condensed_phases.empty()) {
+                        fallback.job.fixed_species=job.fixed_species;
+                        select_fixed_phases(point,fallback,equilibrium_nasa,t,t);
+                    }
+                    if(point.fixed_species.empty() && changed)point.fixed_species=fallback.fixed_species;
+                }
+                if(changed || alternate!=original || !fallback.condensed_phases.empty()) {
                     // Filter the actual NASA labels before checking coverage. Keep the
                     // BAS names unchanged for every other point and for the report.
                     nasa_removed=expanded_exclusions(fallback);
+                    if(direct_fix)exclude_fixed_phases(fallback,*nasa_removed);
                     nasa_selection=filtered_catalog(equilibrium_nasa,*nasa_removed,fallback.fixed_species);
                 } else if(job.mx_catalog && filter_catalog)
                     nasa_selection=filtered_catalog(nasa_species(),expanded_exclusions(fallback),fallback.fixed_species);
@@ -8215,6 +8242,14 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
         if(point.shock_result && point.shock_pressure_trace && point.shock_pressure_trace->expansion_edges)result.status="partial";
         if(point.shock_segment_search)for(const auto& attempt:point.shock_segment_search->attempts)
             if(attempt.status==ShockSegmentStatus::found && attempt.result)result.status="partial";
+    }
+    // If every point switched to the same NASA phase, the report header
+    // must not advertise an unused BAS name. Mixed series keep overrides.
+    if(constrained_bas && result.job.local_astra_catalog_source.empty() && !result.points.empty()) {
+        const auto& fixed=result.points.front().fixed_species;
+        if(!fixed.empty() && std::all_of(result.points.begin(),result.points.end(),
+                [&](const DosPoint& p){return p.fixed_species==fixed;}))
+            result.fixed_species=fixed;
     }
     if(series_interrupted || (cancellation && cancellation->cancelled())) return result;
     if(uv_auto && !uv_auto_indices.empty() && !uv_auto_cancelled) {
