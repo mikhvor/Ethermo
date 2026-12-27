@@ -7959,6 +7959,23 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
         if upper < 300:
             assert abs(hint["temperature_K"] - 299.5) < 1e-4 and "O3" not in retry["candidates"]
 
+    # After DEL, only ions and the liquid can carry carbon. The P,S
+    # fallback must verify the bounds with that same set of candidates.
+    ion_carbon = "<Ion<NoSol>P=.1,S=3.8486706780338724,4.5,(99%Ar),(1%C),DEL=C,C2,C3,C4,C5;"
+    outside, inside = parsed(job(ion_carbon), 3)["points"]
+    assert outside["status"] == "error" and "not bracketed" in outside["error"]
+    assert inside["status"] == "ok" and abs(inside["result"]["tp_result"]["temperature_K"]-1002.4524) < .001
+    hint = outside["temperature_hint"]
+    assert hint["range_K"] == [298.15, 300] and hint["extrapolations"][0]["liquid"] == "C(L)"
+    checked = parsed(job(ion_carbon, "--t-min", "298.15", "--t-max", "300"), 3)["points"][0]
+    assert checked["candidates"] == outside["candidates"] == inside["candidates"]
+    state = checked["result"]["tp_result"]
+    assert state["temperature_K"] == hint["temperature_K"] and abs(hint["temperature_K"]-299) < 1e-4
+    ions = {a["name"]: a["amount_mol"] for a in state["species"]}
+    assert ions["C(L)"] > 0 and ions["C+"] > 0 and ions["e-"] > 0
+    assert math.isclose(ions["Ar+"] + ions["C+"] + ions["C2+"],
+                        ions["e-"] + ions["C-"] + ions["C2-"], rel_tol=1e-9)
+
     # The 100–300 K trial starts below the NASA electron data. Hints
     # must reproduce both roots on the covered part of that trial.
     ion_cold="<Ion<NoSol>P=.1,I=23.19524339636531,23.740005035901078,(40%K),(60%Ar);"

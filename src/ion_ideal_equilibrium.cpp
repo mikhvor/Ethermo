@@ -440,9 +440,14 @@ KernelResult from_forced_cations(const std::vector<Phase>& phases,V b,V lambda,
  const auto electron=std::find_if(gas.members.begin(),gas.members.end(),[](const auto& s){
   return s.z==-1 && std::none_of(s.a.begin(),s.a.end(),[](double n){return n>0;});
  });
- if(electron==gas.members.end() || !(electrons>0) || !std::isfinite(total))
+ // A pure condensate can carry the entire missing neutral atom.
+ // Its gas seed needs no forced electrons. The full gas partition
+ // still computes charge neutrality at every Newton step.
+ const bool neutral_start=condensed && !constraints_;
+ if(electron==gas.members.end() || !(total>0) || !std::isfinite(total) ||
+    (!neutral_start && !(electrons>0)))
   throw ethermo::TPSingularError("singular");
- const double phi=-electron->g-gas.target-std::log(electrons/total);
+ const double phi=electrons>0 ? -electron->g-gas.target-std::log(electrons/total) : 0.;
  for(size_t e=0;e<b.size();++e){
   if(bound[e])continue;
   lambda[e]+=std::log(b[e]/total)-charge[e]*phi;
@@ -473,6 +478,20 @@ KernelResult from_atoms(const std::vector<Phase>& phases,V b,
    lambda[e]=s.g+gas.target;
   }
   neutral.gas_species.push_back(request.gas_species[j]);
+ }
+ if(!constraints_ && phases.size()==2 && phases[1].members.size()==1){
+  // The only neutral carrier of an element can be a pure condensate.
+  // Gas-only initialization through its trace ions loses the balance
+  // derivative. Start with that phase active and retain all ions.
+  const auto& solid=phases[1].members.front().a;
+  const auto it=std::find(solid.begin(),solid.end(),1.);
+  if(it==solid.end())throw ethermo::TPSingularError("singular");
+  const auto e=static_cast<size_t>(it-solid.begin());
+  for(const auto& row:gas.members){
+   checkpoint();
+   if(!row.z && row.a[e]>0)throw ethermo::TPSingularError("singular");
+  }
+  return from_forced_cations(phases,std::move(b),std::move(lambda),atoms,true);
  }
  if(constraints_ && phases.size()>1){
   try{return from_forced_cations(phases,b,lambda,atoms,true);}
@@ -804,7 +823,7 @@ IdealTPResult solve_ion_ideal_tp(const IdealTPRequest& request,const std::vector
    catch(const std::runtime_error&){ /* Preserve the original failure on an unsuccessful restart. */ }
   }
   if(std::string_view(error.what())!=mx_trace_balance_failure &&
-     std::any_of(groups.begin(),groups.end(),[](const auto& group){return group.size()>1;})){
+     (groups.size()==1 || std::any_of(groups.begin(),groups.end(),[](const auto& group){return group.size()>1;}))){
    try{return solve_ion_ideal_tp_once(request,data,nullptr,IonStart::atoms);}
    catch(const std::runtime_error&){ /* Report the initial singular system if no restart verifies. */ }
   }
