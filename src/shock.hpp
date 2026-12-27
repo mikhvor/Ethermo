@@ -33,6 +33,7 @@ struct ShockRequest {
     bool allow_negligible_traces{};
     bool refine_energy_edges{}; // Bounded Incomp END WS with automatic pressure and phases.
     detail::TraceProbes* trace_probes{}; // Caller-owned across the pressure and temperature scans.
+    std::vector<std::pair<std::string,double>> fixed_species{}; // Neutral gases, mol/kg behind the front.
 };
 struct ShockResult {
     Result tp_result;

@@ -39,9 +39,9 @@ void ranges(const Species& s,double lo,double hi) {
                 const auto q=nasa_properties(side,t);
                 const double scale=std::max({gas_constant,std::abs(p.s_J_mol_K),std::abs(q.s_J_mol_K)});
                 const double hscale=std::max({gas_constant*t,std::abs(p.h_J_mol),std::abs(q.h_J_mol)});
-                if(!std::isfinite(scale)||!std::isfinite(hscale)||std::abs(p.s_J_mol_K-q.s_J_mol_K)>tolerance*scale||
-                   std::abs(p.h_J_mol-q.h_J_mol)>tolerance*hscale)
-                    throw std::runtime_error("P,S bracket crosses discontinuous thermodynamic data: "+s.name);
+                const bool jump_s=!std::isfinite(scale)||std::abs(p.s_J_mol_K-q.s_J_mol_K)>tolerance*scale;
+                const bool jump_h=!std::isfinite(hscale)||std::abs(p.h_J_mol-q.h_J_mol)>tolerance*hscale;
+                if(jump_h || jump_s)throw PSFitDiscontinuity(s.name,t,jump_h,jump_s);
             };
             if(lo<t)verify_side(v[i-1]);
             if(hi>t)verify_side(a);
@@ -58,10 +58,12 @@ void validate_ps_species_intervals(const Species& s,double lo,double hi) {
     if(!std::isfinite(lo)||!std::isfinite(hi)||lo<=0||hi<lo)throw std::runtime_error("Invalid P,S NASA interval bounds");
     ranges(s,lo,hi);
 }
-PSResult solve_ps_with_evaluator(const PSRequest& r,const std::vector<Species>& data,const std::function<Result(double)>& evaluator,unsigned max_iterations) {
+static PSResult solve_ps_impl(const PSRequest& r,const std::vector<Species>& data,const std::function<Result(double)>& evaluator,
+                              unsigned max_iterations,InverseDomain domain) {
+    const bool node=domain==InverseDomain::table_node;
     check(r.budget);
     if(!std::isfinite(r.pressure_Pa)||r.pressure_Pa<=0||!std::isfinite(r.entropy_J_per_K)||
-       !std::isfinite(r.minimum_K)||!std::isfinite(r.maximum_K)||r.minimum_K<=0||r.maximum_K<=r.minimum_K||!evaluator)
+       !std::isfinite(r.minimum_K)||!std::isfinite(r.maximum_K)||r.minimum_K<=0||(node?r.maximum_K!=r.minimum_K:r.maximum_K<=r.minimum_K)||!evaluator)
         throw std::runtime_error("Invalid P,S input");
     std::set<std::string> names;
     for(const auto& n:r.candidates) {check(r.budget);if(!names.insert(n).second)throw std::runtime_error("Duplicate P,S candidate: "+n);ranges(find_species(data,n),r.minimum_K,r.maximum_K);}
@@ -124,8 +126,8 @@ PSResult solve_ps_with_evaluator(const PSRequest& r,const std::vector<Species>& 
             throw std::runtime_error("P,S inner entropy verification failed");
         return Probe{std::move(value),scale};
     };
-    double lo=r.minimum_K,hi=r.maximum_K;auto a=probe(lo),b=probe(hi);
-    double fa=a.result.properties.entropy_J_per_K-r.entropy_J_per_K,fb=b.result.properties.entropy_J_per_K-r.entropy_J_per_K;
+    double lo=r.minimum_K,hi=r.maximum_K;auto a=probe(lo);
+    double fa=a.result.properties.entropy_J_per_K-r.entropy_J_per_K;
     auto finish=[&](Probe p,unsigned iterations) {
         const double t=p.result.temperature_K;
         const double delta=std::max((r.maximum_K-r.minimum_K)*1e-4,std::abs(t)*1e-7);
@@ -147,13 +149,22 @@ PSResult solve_ps_with_evaluator(const PSRequest& r,const std::vector<Species>& 
     // A small residual at a clipped endpoint is not a bracket. Apply the
     // iteration tolerance only after verifying that the root is inside.
     const double endpoint_tolerance=r.strict_endpoints ? 64*std::numeric_limits<double>::epsilon() : root_tolerance;
-    bool am=std::abs(fa)<=endpoint_tolerance*a.scale,bm=std::abs(fb)<=endpoint_tolerance*b.scale;
+    const bool am=std::abs(fa)<=endpoint_tolerance*a.scale;
+    if(node) {
+        if(am)return finish(std::move(a),0);
+        if(fa>0)throw PSEntropyBelowRange("P,S: entropy at the table boundary exceeds the target");
+        throw InverseRootNotBracketed("P,S: entropy at the table boundary is below the target");
+    }
+    auto b=probe(hi);
+    double fb=b.result.properties.entropy_J_per_K-r.entropy_J_per_K;
+    const bool bm=std::abs(fb)<=endpoint_tolerance*b.scale;
     if(am&&bm)throw std::runtime_error("Ambiguous P,S bracket");
     if(am)return finish(std::move(a),0);if(bm)return finish(std::move(b),0);
     if(!(fa<0&&fb>0)) {
         const char* message="P,S entropy root is not bracketed by an increasing entropy curve";
-        if(fa>0 && fb>fa && std::isfinite(fb))throw PSEntropyBelowRange(message);
-        throw std::runtime_error(message);
+        const InverseEndpointValues ends{lo,hi,a.result.properties.entropy_J_per_K,b.result.properties.entropy_J_per_K};
+        if(fa>0 && fb>fa && std::isfinite(fb))throw PSEntropyBelowRange(message,ends);
+        throw InverseBracketError(message,ends);
     }
     bool tried_secant=false,near_root=false;
     for(unsigned i=1;i<=max_iterations;++i) {
@@ -176,14 +187,20 @@ PSResult solve_ps_with_evaluator(const PSRequest& r,const std::vector<Species>& 
     }
     throw std::runtime_error("P,S iteration limit reached");
 }
+PSResult solve_ps_with_evaluator(const PSRequest& r,const std::vector<Species>& data,const std::function<Result(double)>& evaluator,unsigned max_iterations) {
+    return solve_ps_impl(r,data,evaluator,max_iterations,InverseDomain::interval);
+}
 PSResult solve_ps(const PSRequest& r,const std::vector<Species>& data) {
-    return solve_ps_with_evaluator(r,data,[&](double t) {
+    return solve_ps_segment(r,data,InverseDomain::interval);
+}
+PSResult solve_ps_segment(const PSRequest& r,const std::vector<Species>& data,InverseDomain domain) {
+    return solve_ps_impl(r,data,[&](double t) {
         Request q{t,r.pressure_Pa,r.element_moles,r.candidates,r.ionized};
         q.fixed_species=r.fixed_species;
         q.budget=r.budget;
         q.allow_negligible_traces=r.allow_negligible_traces;
         q.allow_forced_zeros=r.allow_forced_zeros;
         return solve(q,data);
-    },200);
+    },200,domain);
 }
 }

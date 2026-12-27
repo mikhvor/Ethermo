@@ -39,6 +39,24 @@ void gas_phase_size_tests(){
  double positive=0,negative=0;for(const auto& a:two_phase.amounts){if(a.charge>0)positive+=a.moles*a.charge;if(a.charge<0)negative-=a.moles*a.charge;}
  check(positive>0 && negative>0 && std::abs(positive-negative)<1e-9*positive,"many gas mixed phase charge");
 }
+void condensed_neutral_carrier_test(){
+ // Y occurs only as a pure solid and a trace cation in the gas.
+ // At zero potentials the Y balance derivative is of order exp(-50).
+ // With the solid active and unit reduced pressure, charge balance and
+ // Y(s) <-> Y+ + e- give y(Y+) = y(e-) = exp((80-100)/2).
+ const std::vector<Species> data{
+  {"X",{1},false,{},true,0,""},{"Y+",{0,1},false,{},true,100,"",1},
+  {"e-",{},false,{},true,0,"",-1},{"Ys",{0,1},true,{},true,80,""}};
+ IdealTPRequest q{1000,standard_pressure,{1,1},{"X","Y+","e-"},{{"Ys"}}};
+ const double y=std::exp(-10.),ion=y/(1-2*y);
+ for(int order=0;order<2;++order){
+  const auto r=solve_ion_ideal_tp(q,data).result;
+  check(std::abs(amount(r,"X")-1)<1e-10 && std::abs(amount(r,"Ys")-(1-ion))<1e-10,"pure Y balance");
+  check(std::abs(amount(r,"Y+")-ion)<1e-9*ion && std::abs(amount(r,"e-")-ion)<1e-9*ion,"pure Y ionization");
+  check(r.max_kkt_residual<1e-8,"pure Y equilibrium");
+  std::reverse(q.gas_species.begin(),q.gas_species.end());
+ }
+}
 void trial_underflow_test(){
  // At the initial potential the neutral dimer fraction is below exp(-750).
  // At equilibrium the monomer potential shifts by 100. The dimer has a
@@ -143,6 +161,7 @@ void projected_solution_test(){
  check(singular,"uncertain phase accepted after an ionized projected start");
 }
 int main(){try{
+ condensed_neutral_carrier_test();
  trial_underflow_test();
  trace_charge_test();
  gas_charge_tests();

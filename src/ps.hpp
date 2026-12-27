@@ -2,7 +2,15 @@
 #include "thermo.hpp"
 namespace ethermo {
 // Verified endpoint entropies increase and both exceed the requested entropy.
-struct PSEntropyBelowRange final : std::runtime_error { using std::runtime_error::runtime_error; };
+struct PSEntropyBelowRange final : InverseBracketError { using InverseBracketError::InverseBracketError; };
+struct PSFitDiscontinuity final : std::runtime_error {
+    std::string species;
+    double temperature_K;
+    bool enthalpy,entropy;
+    PSFitDiscontinuity(const std::string& name,double t,bool h,bool s)
+        : std::runtime_error("P,S bracket crosses discontinuous thermodynamic data: "+name),
+          species(name),temperature_K(t),enthalpy(h),entropy(s) {}
+};
 struct PSRequest {
     double pressure_Pa{}, entropy_J_per_K{}, minimum_K{}, maximum_K{};
     ElementVector element_moles{};
@@ -29,6 +37,7 @@ void validate_ps_species_intervals(const Species&,double minimum_K,double maximu
 // Gas-only by default. Ordinary DOS jobs may include pure condensed phases.
 // Volume always refers to the ideal gas. Input entropy reference must match.
 PSResult solve_ps(const PSRequest&, const std::vector<Species>&);
+PSResult solve_ps_segment(const PSRequest&,const std::vector<Species>&,InverseDomain);
 // Test/internal seam for a trusted built-in solver. Every probe uses evaluator.
 // An untrusted evaluator can forge KKT residuals; it is not independently
 // authenticated and must not be used to certify equilibrium.

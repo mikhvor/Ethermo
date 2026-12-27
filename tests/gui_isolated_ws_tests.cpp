@@ -5,6 +5,7 @@
 #include <shlobj.h>
 #include "json_test.hpp"
 #include "test_sandbox.hpp"
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <fstream>
@@ -92,6 +93,104 @@ Json read_report_json(const std::wstring& report) {
             "GUI report UTF-8 conversion failed");
     return parse(bytes);
 }
+// An unavailable phase can stop one expansion without invalidating the
+// warmer sections. Check the original request order in both output formats.
+void check_condensed_outlets(HWND window) {
+    set_text(window,2207,L"300");
+    set_text(window,2208,L"3500");
+    set_text(window,2209,L"");
+    const auto run=[&](const wchar_t* input) {
+        set_text(window,2210,input);
+        calculate(window);
+        const auto report=read_report_json(read_text(window,2216));
+        const auto& points=report.object.at("points").array;
+        require(points.size()==1 && points[0].object.at("status").text=="partial" &&
+                IsWindowEnabled(control(window,2214)), "GUI lost a partial nozzle report");
+        return points[0];
+    };
+    const auto mg=run(L"<Noion>P=.2,T=1000,PA=.02,.15,KP,.19,(90%Ar),(10%Mg);");
+    const auto& requests=mg.object.at("nozzle_condition_results").array;
+    const auto& sections=mg.object.at("nozzle").object.at("sections").array;
+    require(requests.size()==4 && sections.size()==2, "wrong PA section count at Mg boundary");
+    for(unsigned i=0;i<2;++i) {
+        const auto& error=requests[2*i].object.at("error").text;
+        const auto& exit=sections[i].object.at("exit_state").object;
+        require(error.find("923")!=std::string::npos && error.find("Mg(L)")!=std::string::npos &&
+                requests[2*i+1].object.at("section_index").number==i &&
+                std::abs(exit.at("pressure_Pa").number-(i?190000.:150000.))<1.e-6,
+                "GUI reassigned a section across the Mg phase boundary");
+    }
+    check(window,2215,false);
+    const auto text=read_text(window,2216);
+    require(text.find(L"PA=0.02")!=std::wstring::npos && text.find(L"Mg(cr)")!=std::wstring::npos &&
+            text.find(L"923 \u041a")!=std::wstring::npos && IsWindowEnabled(control(window,2214)),
+            "Mg boundary missing in the text report");
+    check(window,2215,true);
+    const auto restored=read_report_json(read_text(window,2216));
+    require(restored.object.at("points").array.at(0).object.at("nozzle").object.at("sections").array.size()==2,
+            "changing formats discarded the warmer PA sections");
+    const auto oxide=run(L"<Noion>P=.2,T=3000,FOTH=1.5,1.05,2,(70%Ar),(30%Al2O3);");
+    const auto& ratios=oxide.object.at("nozzle_condition_results").array;
+    require(ratios.size()==3 && ratios[0].object.at("error").text.find("2327")!=std::string::npos &&
+            ratios[1].object.at("section_index").number==0 &&
+            ratios[2].object.at("error").text.find("Al2O3(L)")!=std::string::npos,
+            "GUI lost the middle FOTH section or an oxide diagnostic");
+    const auto sodium=run(L"<Noion>P=.2,T=1000,DOTH=KP,1.05,1.5,2,(90%Ar),(10%Na);");
+    const auto& exits=sodium.object.at("nozzle").object.at("sections").array;
+    require(exits.size()==4 &&
+            std::abs(exits.back().object.at("exit_state").object.at("temperature_K").number-548.114)<.01,
+            "GUI lost the verified DOTH outlet");
+    const auto& warnings=exits.back().object.at("warnings").array;
+    require(std::any_of(warnings.begin(),warnings.end(),[](const auto& w) {
+        return w.text.find("Na2")!=std::string::npos && w.text.find("1000")!=std::string::npos;
+    }), "GUI omitted the verified Na2 join");
+    const auto onset=run(L"<Noion>P=.2,T=1220,FOTH=KP,1,1.05,(90%Ar),(10%Na);");
+    const auto& path=onset.object.at("nozzle").object.at("sections").array;
+    require(path.size()==3,"GUI lost a section when a gas inlet reached saturation");
+    for(unsigned i=0;i<2;++i) {
+        const auto& throat=path[i].object;
+        const double velocity=throat.at("velocity_m_s").number;
+        require(!throat.count("sound_speed_m_s") &&
+                throat.at("sound_speed_lower_pressure_m_s").number<velocity &&
+                throat.at("sound_speed_higher_pressure_m_s").number>velocity,
+                "GUI lost the one-sided sound speeds at saturation");
+    }
+    const auto& wet=path.back().object.at("exit_state").object;
+    require(wet.at("volume_model").text=="gas_only_condensed_volume_ignored" &&
+            std::abs(wet.at("temperature_K").number-962.429)<.01,
+            "GUI failed to retain the outlet after condensation");
+    const auto hot=run(L"<Noion>P=.2,T=2301,DOTH=KP,2,(90%Ar),(10%Na);");
+    const auto& hot_sections=hot.object.at("nozzle").object.at("sections").array;
+    require(hot_sections.size()==2 &&
+            std::abs(hot_sections[1].object.at("exit_state").object.at("temperature_K").number-782.547)<.01,
+            "GUI lost the cold solution after the inactive liquid table edge");
+    const auto dense=run(L"<Noion>P=146,T=2301,PA=145.9,140,145.95,(90%Ar),(10%Na);");
+    const auto& high_p=dense.object.at("nozzle_condition_results").array;
+    require(high_p.size()==3 && high_p[0].object.at("section_index").number==0 &&
+            high_p[1].object.at("error").text.find("2300")!=std::string::npos &&
+            high_p[2].object.at("section_index").number==1,
+            "GUI lost the warm sections at a finite phase jump");
+    const auto both=run(L"<Noion>P=210,T=2301,PA=147,(90%Ar),(5%K),(5%Na);");
+    const auto& outlet=both.object.at("nozzle").object.at("sections").array.at(0).object.at("exit_state");
+    require(std::abs(outlet.object.at("temperature_K").number-2036.066)<.01,
+            "GUI rejected an existing liquid at the upper edge of another table");
+    const auto mixed=run(L"<Noion>P=.2,T=2301,DOTH=2,(90%Ar),(5%K),(5%Na);");
+    const auto& mixed_exit=mixed.object.at("nozzle").object.at("sections").array.at(0);
+    require(std::abs(mixed_exit.object.at("exit_state").object.at("temperature_K").number-732.047)<.01,
+            "GUI rejected the checked alkali dimer join");
+    const auto hp=run(L"<Noion>P=.2,I=961.55,PA=KP,.15,.02,(90%Ar),(10%Na);");
+    const auto& chamber=hp.object.at("result").object.at("tp_result");
+    const auto& hp_exits=hp.object.at("nozzle").object.at("sections").array;
+    require(std::abs(chamber.object.at("temperature_K").number-1200)<.01 && hp_exits.size()==3 &&
+            std::abs(hp_exits.back().object.at("exit_state").object.at("temperature_K").number-821.289)<.01,
+            "GUI lost a P,I chamber or its cooler exits across a phase table boundary");
+    const auto graphite=run(L"<Noion>P=.2,T=2000,PA=.15,.02,KP,(80%Ar),(20%C);");
+    const auto& with_throat=graphite.object.at("nozzle").object.at("sections").array;
+    require(with_throat.size()==3 &&
+            std::abs(with_throat.back().object.at("exit_state").object.at("temperature_K").number-1776.868)<.01,
+            "GUI lost PA outlets when the graphite throat was requested last");
+}
+
 void write_fixture(TestSandbox& sandbox, const std::filesystem::path& path, const std::string& bytes) {
     sandbox.reserve_file(path);
     std::ofstream out(path, std::ios::binary);
@@ -146,6 +245,20 @@ void check_file_imports(HDESK desktop, HWND window, const std::filesystem::path&
     require(helium.object.at("input").object.at("encoding").text == "cp866" && he_point.at("status").text == "ok" &&
             he_point.at("candidates").array.size() == 1 && he_point.at("candidates").array.at(0).text == "He",
             "file argument lost the CP866 text or automatic helium result");
+
+    // Unedited fields still bound WS when the automatic range is off.
+    // The Incomp condensate requires the same segmented search as the CLI.
+    set_text(window,2210,L"<Noion<Shock<Incomp>P=.1,I=600,V=2.5,WS=500,[Ar]=1;\r\n"
+                          L"K*Ar,200,6000,-90,5,0,0,0,0,0,0;\r\nEND");
+    require(send(control(window,2222),BM_GETCHECK,0,0)==BST_UNCHECKED,"unexpected automatic WS range");
+    calculate(window);
+    const auto bounded=read_report_json(read_text(window,2216));
+    const auto& wave=bounded.object.at("points").array.at(0).object;
+    require(wave.count("shock_segment_search") && wave.count("result"),"GUI skipped bounded WS search");
+    const auto& range=wave.at("shock_segment_search").object.at("range_K").array;
+    require(range.size()==2 && range[0].number==1000 && range[1].number==4000 &&
+            std::abs(wave.at("result").object.at("tp_result").object.at("temperature_K").number-2354.775)<.01,
+            "GUI did not use unedited WS search bounds");
 
     // The following file has a specified temperature. Settings left in the
     // search controls from a previous job must not prevent that file opening
@@ -228,6 +341,36 @@ void check_file_imports(HDESK desktop, HWND window, const std::filesystem::path&
             "formula P,I should reject the invalid temperature search interval");
     set_text(window, 2207, L"1000");
     set_text(window, 2208, L"4000");
+}
+// Entry errors must replace any prior result and leave the input editable.
+void check_input_corrections(HWND window) {
+    auto reject = [&](const std::wstring& line, const wchar_t* token, const wchar_t* advice) {
+        const auto job = L"<Noion>P=.2,\r\n" + line;
+        set_text(window,2210,job.c_str());
+        calculate(window);
+        const auto position = L"line 2, column " + std::to_wstring(line.find(token)+1) + L":";
+        for (const bool json : {false,true}) {
+            check(window,2215,json);
+            const auto report = read_text(window,2216);
+            require(report.find(position)!=std::wstring::npos && report.find(advice)!=std::wstring::npos,
+                    "GUI lost the diagnostic or its source column");
+            require(!IsWindowEnabled(control(window,2214)) && read_text(window,2210)==job &&
+                    IsWindowEnabled(control(window,2210)), "GUI allowed saving an old result or lost the input");
+        }
+    };
+    reject(L"VAR=\u0410\u0440,T=2000,PA=K\u0420,[Ar]=1;", L"\u0420", L"KP");
+    reject(L"VAR=\u0410\u0440,T=2000,[He]=N0,[Ar]=N1;", L"N0", L"N0, N1");
+    set_text(window,2210,L"<Noion>P=.2,\r\nVAR=\u0410\u0440,T=2000,[He]=N0,[Ar]=N1,N0=1,0,N1=0,1;");
+    calculate(window);
+    const auto doc = read_report_json(read_text(window,2216));
+    const auto& points = doc.object.at("points").array;
+    require(IsWindowEnabled(control(window,2214)) && points.size()==2, "GUI did not accept the corrected series");
+    for (size_t i=0;i<points.size();++i) {
+        const auto& fields = points[i].object;
+        const auto& products = fields.at("candidates").array;
+        require(fields.at("status").text=="ok" && products.size()==1 &&
+                products.front().text==(i==0 ? "He" : "Ar"), "GUI reused products after a composition change");
+    }
 }
 void check_added_h3(const std::wstring& report, const std::string& kind, unsigned expected_rows) {
     const bool active = kind != "omitted";
@@ -349,12 +492,67 @@ int wmain(int argc, wchar_t** argv) {
                     std::abs(tp.at("temperature_K").number-temperatures[i])<.05,
                     "GUI mixed up Shock conditions or automatic products");
         }
+        // A bad pressure pair must not hide another target, another
+        // initial volume, or the next composition in the GUI report.
+        {
+            check(search.window,2222,false); // auto-range checkbox is for WS and V,U
+            set_text(search.window,2207,L"500"); // the first He/Ar outlet is below 1000 K
+            set_text(search.window,2208,L"4000");
+            set_text(search.window,2210,L"<Noion<Shock>P=.1,.3,I=600,V=2.5,3,PS=.2,PS=.4,"
+                                        L"(N0%He),(80%Ar),N0=20,0;");
+            calculate(search.window);
+            const auto series=read_report_json(read_text(search.window,2216));
+            const auto& points=series.object.at("points").array;
+            require(series.object.at("status").text=="partial" && points.size()==16,
+                    "incomplete GUI Shock PS grid");
+            for(size_t i=0;i<points.size();++i) {
+                const auto& pt=points[i].object;
+                const auto& axes=pt.at("parameters").object;
+                const auto& vars=pt.at("composition").object.at("variables").object;
+                const bool helium=i<8;
+                const double upstream=i%8<4 ? .1 : .3,downstream=i%2==0 ? .2 : .4;
+                require(axes.at("P").number==upstream && axes.at("PS").number==downstream &&
+                        axes.at("V").number==(i%4<2 ? 2.5 : 3.) && vars.at("N0").number==(helium ? 20 : 0),
+                        "GUI changed Shock PS grid coordinates");
+                if(downstream<=upstream) {
+                    require(pt.at("status").text=="error" && !pt.count("result") &&
+                            pt.at("error").text.find("PS")!=std::string::npos,"bad PS pair accepted in GUI");
+                    continue;
+                }
+                require(pt.count("result") && pt.at("status").text!="error","missing valid PS solution");
+                const auto& products=pt.at("candidates").array;
+                const auto& state=pt.at("result").object.at("tp_result").object;
+                require(products.size()==(helium ? 2u : 1u) &&
+                        std::any_of(products.begin(),products.end(),[](const auto& v){return v.text=="He";})==helium &&
+                        std::abs(state.at("pressure_Pa").number-downstream*1e6)<1e-5,
+                        "GUI reused another composition or target pressure");
+            }
+            set_text(search.window,2207,L"1000");
+            check(search.window,2222,true);
+        }
         set_text(search.window, 2210, L"<Shock>P=.01,I=.1,V=.085,WS=8000,(80%N2),(20%O2);");
         calculate(search.window);
         report = read_text(search.window, 2216);
         require(report.find(L"\"status\":\"partial\"") != std::wstring::npos &&
                 report.find(L"\"shock_segment_search\"") != std::wstring::npos, "EXAMPLE8 diagnostics missing");
         require(read_text(search.window, 2217).find(L"\u043d\u0435\u043f\u043e\u043b\u043d\u044b\u0439") != std::wstring::npos, "partial status missing");
+        const auto shock=read_report_json(report);
+        const auto& local=shock.object.at("points").array.at(0).object;
+        const auto& behind=local.at("result").object.at("tp_result").object;
+        require(local.at("status").text=="partial" && !local.count("error") &&
+                std::abs(behind.at("temperature_K").number-14020.44)<.02 &&
+                std::abs(local.at("shock_velocity").object.at("velocity_residual_m_s").number)<.01 &&
+                !local.at("shock_segment_search").object.at("segments").array.empty(),
+                "GUI lost the verified WS state or the search diagnostics");
+        set_text(search.window,2210,L"<Noion<Incomp<NoSol>P=.1,T=500,1000,2000,[He]=1,[Ar]=1;\r\n"
+                                    L"He,200,6000,45,5,0,0,0,0,0,0;\r\nAr,200,6000,50,5,0,0,0,0,0,0;\r\nEND");
+        calculate(search.window);
+        const auto gases=read_report_json(read_text(search.window,2216));
+        const auto& states=gases.object.at("points").array;
+        require(states.size()==3 && states.at(1).object.at("status").text=="ok" &&
+                states.at(1).object.at("candidates").array.size()==2 &&
+                std::abs(states.at(1).object.at("result").object.at("properties").object.at("enthalpy_J").number-951977.86)<.1,
+                "GUI lost the gas-only NoSol supplement or changed the selected products");
         set_text(search.window, 2210, L"<Ion>V=.0583,U=0,[Zr]=1,[O]=2;");
         calculate(search.window);
         report = read_text(search.window, 2216);
@@ -395,6 +593,17 @@ int wmain(int argc, wchar_t** argv) {
         require(IsWindowEnabled(control(search.window,2214)) && read_text(search.window,2216).find(L"PrC")==std::wstring::npos,
                 "next job retained the previous format error");
         check(search.window,2215,true);
+        set_text(search.window, 2209, L"Ar,He");
+        set_text(search.window, 2210, L"<Noion<Inbibl>V=1,U=1719.82,(50%Ar),(50%He),FIX=Ar2-1;\r\n"
+                                      L"Ar,300,6000,50,5,0,0,0,0,0,0;\r\nAr2,300,6000,100,5,0,0,0,0,0,0;\r\n"
+                                      L"He,300,6000,45,5,0,0,0,0,0,0;\r\nENDEND");
+        calculate(search.window);
+        const auto private_uv = read_report_json(read_text(search.window, 2216));
+        const auto& recovered = private_uv.object.at("points").array.at(0).object;
+        require(recovered.at("status").text == "ok" && recovered.at("candidates").array.size() == 2 &&
+                !recovered.at("warnings").array.empty() &&
+                std::abs(recovered.at("result").object.at("tv_result").object.at("temperature_K").number -
+                         999.99032) < .001, "GUI dropped a private V,U product on automatic range expansion");
         check(search.window, 2222, false);
         require(IsWindowEnabled(control(search.window, 2207)) && IsWindowEnabled(control(search.window, 2208)), "manual range fields not restored");
         set_text(search.window,2209,L"");
@@ -422,6 +631,7 @@ int wmain(int argc, wchar_t** argv) {
             require(rows.size() == 2 && rows[i].object.at("active").type == 't' &&
                     rows[1-i].object.at("active").type == 'f', "GUI used the wrong temperature interval");
         }
+        check_input_corrections(search.window);
         set_text(search.window, 2210, L"<Noion>P=.1,.2,T=1000,1500,(N0%He),(N1%Ar),N0=20,50,N1=80,50;");
         calculate(search.window);
         const auto mixture_grid = read_report_json(read_text(search.window, 2216));
@@ -452,6 +662,35 @@ int wmain(int argc, wchar_t** argv) {
                     "GUI failed to select the products from the private catalog");
             require(std::abs(point.at("element_moles").object.at("He").number - (i == 0 ? 49.9675 : 124.919)) < .001,
                     "GUI lost the helium inventory of the current mixture");
+        }
+        // Switching to an overlay can supply missing Ar. A closed table
+        // must still report the missing amount for this N row only.
+        for (bool supplement : {false, true}) {
+            const std::wstring header = supplement ? L"<Noion<Incomp>" : L"<Noion<Inbibl>";
+            const auto job = header + L"P=.1,T=1000,1500,(N0%Ar),(96.0052%He),N0=3.9948,0;\r\n"
+                                      L"He,300,6000,40,5,0,0,0,0,0,0;\r\nEND";
+            set_text(search.window, 2210, job.c_str());
+            calculate(search.window);
+            const auto doc = read_report_json(read_text(search.window, 2216));
+            const auto& points = doc.object.at("points").array;
+            require(points.size() == 4, "GUI lost a table composition after missing Ar");
+            for (size_t i = 0; i < points.size(); ++i) {
+                const auto& fields = points[i].object;
+                const auto& products = fields.at("candidates").array;
+                if (!supplement && i < 2) {
+                    const auto& error = fields.at("error").text;
+                    require(fields.at("status").text == "error" && !fields.count("result") &&
+                            error.find(i ? "1500 " : "1000 ") != std::string::npos &&
+                            error.find("Ar.") != std::string::npos && error.find(" 1 ") != std::string::npos &&
+                            error.find("NASA") == std::string::npos, "GUI lost private table diagnostics");
+                } else {
+                    require(fields.at("status").text == "ok" && fields.count("result") &&
+                            products.size() == (i < 2 ? 2 : 1), "GUI used the wrong table for an N row");
+                    bool argon = false;
+                    for (const auto& product : products) argon |= product.text == "Ar";
+                    require(argon == (i < 2), "GUI selected Ar for the wrong mixture");
+                }
+            }
         }
         set_text(search.window, 2210, L"<Ion<\r\nIncomp<\r\nNoion>P=.1,T=5000,[He]=1,[Ar]=1;\r\n"
                                       L"He,200,6000,45,5,0,0,0,0,0,0;\r\n"
@@ -577,6 +816,26 @@ int wmain(int argc, wchar_t** argv) {
         require(last_exit!=std::wstring::npos && report.find(L"\"status\":\"unattempted\"",outlets)==std::wstring::npos &&
                 read_text(search.window,2217).find(L"\u043d\u0435\u043f\u043e\u043b\u043d\u044b\u0439")!=std::wstring::npos,
                 "GUI lost a valid exit after a rejected or skipped PA");
+        // An Incomp discontinuity below two verified Frex exits must
+        // affect only the cold middle request. Use extended job labels.
+        {
+            set_text(search.window,2207,L"300");
+            set_text(search.window,2210,L"<Noion<Incomp<Frex>DATUM=X,VARX=1,P=.2,T=2000,"
+                                        L"PA=.02,.009,.03,[He]=1,[Ar]=1;\r\n"
+                                        L"He,600,2200,45,5,0,0,0,0,0,0;\r\nEND");
+            calculate(search.window);
+            report=read_text(search.window,2216);
+            const auto requests=report.find(L"\"nozzle_condition_results\":[");
+            const auto warm=report.find(L"\"section_index\":0",requests);
+            const auto cold=report.find(L"\"status\":\"error\"",warm);
+            const auto reason=report.find(L"600 \u041a \u0443 He",cold);
+            const auto last=report.find(L"\"section_index\":1",reason);
+            require(last!=std::wstring::npos && report.find(L"\"status\":\"partial\"")!=std::wstring::npos &&
+                    report.find(L"DATUM \u043f\u0440\u043e\u0447\u0438\u0442\u0430\u043d\u043e \u043a\u0430\u043a DATA")!=std::wstring::npos &&
+                    report.find(L"VARX \u043f\u0440\u043e\u0447\u0438\u0442\u0430\u043d\u043e \u043a\u0430\u043a VARIANT")!=std::wstring::npos,
+                    "GUI lost a Frex exit or an Incomp diagnostic with extended job labels");
+        }
+        check_condensed_outlets(search.window);
         // Long request: verify the message loop stays responsive, cancellation,
         // repeated starts and edits do not publish stale output.
         set_text(search.window,2209,L"");

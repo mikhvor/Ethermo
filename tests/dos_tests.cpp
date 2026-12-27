@@ -365,7 +365,16 @@ static void verify_fuel_series(const std::vector<Species>& data) {
         check(rejects_shock(grid),"Shock accepted nonfinite enthalpy in the second list");
         grid.values2.back()=700;
         grid.values.back()=.3;
-        check(rejects_shock(grid),"Shock accepted an initial pressure equal to PS");
+        const auto mixed_ps=execute_dos(grid,{},data);
+        check(mixed_ps.points.size()==4 && mixed_ps.points[0].shock_result && mixed_ps.points[1].shock_result &&
+              mixed_ps.points[2].shock_input_error && mixed_ps.points[3].shock_input_error,
+              "an invalid PS pair affected the wrong grid points");
+        auto invalid_target=parse_dos("<Noion<Shock>P=.1,I=600,V=2.5,3,PS=.3,.4,(100%Ar);");
+        invalid_target.shock_targets[1]=std::numeric_limits<double>::quiet_NaN();
+        check(rejects_shock(invalid_target),"Shock accepted nonfinite PS in a list");
+        invalid_target.shock_targets[1]=.4;
+        invalid_target.shock_third_values.front()=1.5;
+        check(rejects_shock(invalid_target),"Shock accepted an inconsistent V in the third list");
         auto upstream=parse_dos("<Noion<Shock>P=.1,I=600,V=2.5,PS=.3,(N0%C),(98%Ar),N0=2;");
         upstream.no_sol=true;
         const auto carbon=execute_dos(upstream,{},data);
@@ -1488,7 +1497,7 @@ static void verify_repeated_state_axes() {
     }
     const auto shock_pressure=parse_dos("<Noion<Shock>P=.1,I=1,V=.1,P=.2,WS=8000,(100%N2);");
     check(shock_pressure.axis=="P" && shock_pressure.values==std::vector<double>({.1,.2}),"repeated shock pressure");
-    rejected("<Noion<Shock>P=.1,I=1,V=.1,P=.2,PS=.2,(100%N2);","invalid repeated shock pressure");
+    rejected("<Noion<Shock>P=.3,I=1,V=.1,P=.2,PS=.2,(100%N2);","no valid repeated shock pressure");
     const auto volume=parse_dos("<Noion>T=1000,V=1,V=2,[He]=1;");
     check(volume.tv && volume.axis=="V" && volume.values==std::vector<double>({1,2}),"repeated volume");
     const auto thermal=parse_dos("<Noion>V=1,T=1500,1250,(100%H2O),VAR=series,T=1000;");
@@ -1543,8 +1552,19 @@ static void verify_fuel_grid_limits(const std::vector<Species>& data) {
           single.fuel_thermal_values.back()==2299 && dos_composition_point_limit(single)==2000,
           "single ALPHA Step at 2000 points");
     rejected("<Noion<Step>P=.1,T=300,1,2300"+pair+"1;","ALPHA Step above 2000 points");
-    rejected("<Noion<Step>P=.1,T=300,1,556,DEL=H"+pair+"1;","extended ALPHA Step with DEL");
-    rejected("<Noion<Step>P=.1,T=300,1,556,FIX=H2-.1"+pair+"1;","extended ALPHA Step with FIX");
+    for(const std::string constraint:{",DEL=H",",FIX=H2-.1"}) {
+        const auto limit=parse_dos("<Ion<Step>V=1,2,T=1000,1,1499"+constraint+pair+"1,2;");
+        check(limit.values2.size()==500 && limit.fuel_thermal_values.size()==2 &&
+              limit.fuel_points.size()==2 && dos_composition_point_limit(limit)==2000,
+              "constrained V,T ALPHA Step at 2000 points");
+        const auto grid=parse_dos("<Noion>P=.1,.2,.3,T="+ten+constraint+pair+"1,2,3,4,5,6,7,8,9;");
+        check(grid.fuel_points.size()==9 && grid.values2.size()==10 &&
+              grid.fuel_thermal_values.size()==3 && dos_composition_point_limit(grid)==2000,
+              "constrained P,T ALPHA grid of 270 points");
+        rejected("<Noion<Step>P=.1,T=300,1,2300"+constraint+pair+"1;","constrained ALPHA Step above 2000");
+        rejected("<Noion<Step>V=1,2,T=1000,1,1500"+constraint+pair+"1,2;","constrained ALPHA product above 2000");
+        rejected("<Noion<Step>P=.1,I=300,1,556"+constraint+pair+"1;","inverse constrained ALPHA Step above 256");
+    }
     auto nested=parse_dos("<Noion<InTE<Step>T=1200,P=5,-.01,T=1300,P=.01"+pair+"0,.5,1.5;");
     check(nested.values==std::vector<double>({.5,1.5}) && nested.fuel_thermal_axis=="T" &&
           nested.fuel_thermal_values.size()==2 && nested.axis2=="P" && nested.values2.size()==500 &&
@@ -1622,6 +1642,17 @@ static void verify_two_axis_step(const std::vector<Species>& data) {
     const auto exact=parse_dos("<Noion<InTE<Step>T=1200,1300,P=10,-.01,.01,[Ne]=1;");
     check(exact.values2.size()==1000 && exact.values2.back()==.01*.0980665 &&
           dos_composition_point_limit(exact)==2000,"exact decimal pressure endpoint before unit conversion");
+    // DOS ASTRA stops after 20 characters. Ethermo keeps the complete
+    // literal without adding a warning or losing the last digit.
+    const auto normal=parse_dos("<Noion>P=.1,T=3000,[Ar]=1;");
+    for(const int zeros:{16,17}) {
+        const auto padded=parse_dos("<Noion>P=.1,T="+std::string(zeros,'0')+"3000,[Ar]=1;");
+        check(padded.temperature_K==3000 && padded.values==normal.values && padded.warnings==normal.warnings,
+              "long temperature was truncated or produced an extra warning");
+    }
+    const auto list=parse_dos("<Noion>P=.1,T=500,600,700,800,900,1000,1100,1200,1300,1400,1500,[Ar]=1;");
+    check(list.values.size()==11 && list.values.front()==500 && list.values.back()==1500,
+          "eleventh temperature in a DOS list was dropped");
     // Resuming T after the P increment must not replace the exact step literal.
     const auto alternating=parse_dos("<Noion<InTE<Step>T=1200,P=10,-.01,T=1300,P=.01,[Ne]=1;");
     check(alternating.axis=="T" && alternating.values==exact.values && alternating.axis2=="P" &&
@@ -1653,6 +1684,33 @@ static void verify_two_axis_step(const std::vector<Species>& data) {
     const auto argon=parse_dos("<Noion<Step>P=.1,T=5231.52,256.16,6256.16,[Ar]=1;");
     check(argon.values==std::vector<double>({5231.52,5487.68,5743.84,6000,6256.16}),
           "decimal Step crossed the 6000 K ASTRA.BAS boundary for Ar");
+    const auto tiny=parse_dos("<Noion<Step>P=.1,I=7.02e-322,-2.7e-323,0,[Ar]=1;");
+    const auto increasing=parse_dos("<Noion<Step>P=.1,I=0,27e-324,702e-324,[Ar]=1;");
+    check(tiny.values.size()==27 && tiny.values.back()==0 &&
+          std::equal(tiny.values.begin(),tiny.values.end(),increasing.values.rbegin(),increasing.values.rend()),
+          "rounded subnormal increment changed the exact decimal Step count");
+    rejected("<Noion<Step>P=.1,I=0,8e-324,1.6008e-320,[Ar]=1;","subnormal Step hid the point limit");
+    rejected("<Noion<Step>P=.1,I=1.68e-320,-8e-324,0,[Ar]=1;","descending subnormal Step hid the point limit");
+    rejected("<Noion<Step>T=1200,P=1,1e-20,1.0000000000000001,[Ar]=1;","equal doubles hid 10000 exact steps");
+    rejected("<Noion<Step>T=1200,P=1.0000000000000001,-1e-20,1,[Ar]=1;","descending Step with equal doubles");
+    rejected("<Noion<Step>T=1200,P=1,1e-50,1.00000000000000010000000000000000000000000000000001,[Ar]=1;",
+             "wide exact Step count with a nonzero low block");
+    check(parse_dos("<Noion<Step>T=1200,P=1,3e-20,1.0000000000000001,[Ar]=1;").pressure_MPa==1,
+          "rounded non-integral Step with equal doubles");
+    const auto suffix=std::string(2030,'0')+"1";
+    const auto wide=parse_dos("<Noion<Step>T=1200,P=1.99999999999999968"+suffix+
+                              ",4.65e-16,2.00000000000000061"+suffix+",[Ar]=1;");
+    check(wide.values==std::vector<double>({1.99999999999999968,2.,2.00000000000000061}),
+          "extended decimal Step lost the distinct middle pressure");
+    // A one-digit change beyond 2000 places can decide a binary64 tie.
+    const std::string half="1.00000000000000011102230246251565404236316680908203125";
+    const auto plus=half+std::string(2000,'0')+"1";
+    for(const std::string sign:{"","-"}) {
+        const auto above=parse_dos("<Noion<Step>P=.1,I=0,"+sign+plus+","+sign+
+            "2.00000000000000022204460492503130808472633361816406250"+std::string(2000,'0')+"2,[Ar]=1;");
+        check(above.values.size()==3 && std::abs(above.values[1])==std::nextafter(1.,2.),
+              "extended decimal Step dropped the sign of a rounding remainder");
+    }
     const auto signed_energy=parse_dos("<Noion<Step>V=1,U=.3,-.1,-.2,[Ne]=1;");
     check(signed_energy.values==std::vector<double>({.3,.2,.1,0.,-.1,-.2}),
           "descending decimal Step lost the sign or exact zero");
@@ -1942,8 +2000,12 @@ static void verify_repeated_constraints(const std::vector<Species>& data) {
         check(repeated.exclusions.size()==1 && repeated.exclusions.front().source_name=="O3",
               "duplicate DEL in nozzle or shock");
         check_repeat_warning(repeated.warnings,"DEL=o3");
-        rejected(prefix+"FIX=N2-.1,FIX=O2-.2;","repeated FIX in nozzle or shock");
-        rejected(prefix+"FIX=N2-.1,O2-.2;","combined FIX in nozzle or shock");
+        rejected(prefix+"FIX=N2-.1,FIX=K*O2-.2;","condensate FIX in nozzle or shock");
+        rejected(prefix+"FIX=+1*N-.1,O2-.2;","ion FIX in nozzle or shock");
+        for(const auto* values:{"FIX=N2-.1,FIX=O2-.2;","FIX=N2-.1,O2-.2;"}) {
+            const auto fixes=parse_dos(prefix+values).fixed_species;
+            check(fixes.size()==2 && fixes[0].moles_per_kg==.1 && fixes[1].moles_per_kg==.2,"multiple fixed flow gases");
+        }
     }
     const std::string mx="<Noion>P=.1,T=1300,[Na]=1,[K]=1,MX1=k*Na,k*K,";
     same_exclusions(parse_dos(mx+"DEL=Na2,DEL=K2;"),parse_dos(mx+"DEL=Na2,K2;"));
@@ -3188,7 +3250,12 @@ int main() {
         }
         const auto example5_date=parse_dos("<INTE<PRTE<PRFULL<PRP> DATE = 20 декабря 1990, VAR = Light, v=0.0583,U=0,[Zr]=1,[O]=2;");
         check(example5_date.uv && example5_date.source.find("DATE = 20 декабря 1990")!=std::string::npos,"EXAMPLE5 DATE metadata and original input");
-        rejected("<Noion>DATEX=x,P=.1,T=3000,[H]=2;","unknown date keyword");
+        const auto extended_date=parse_dos("<Noion>DATEX=x,P=.1,T=3000,[H]=2;");
+        check(extended_date.temperature_K==3000 &&
+              std::any_of(extended_date.warnings.begin(),extended_date.warnings.end(),[](const auto& w){
+                  return w.find("DATEX прочитано как DATA")!=std::string::npos;
+              }),"DATEX did not warn about a nonstandard date label");
+        rejected("<Noion>DAX=x,P=.1,T=3000,[H]=2;","unknown date keyword");
 
         const auto selected = automatic_candidates({0,2,1,0}, 1000, 4000, true, data);
         check(std::find(selected.begin(),selected.end(),"H2O")!=selected.end(), "automatic water candidate");
@@ -4434,10 +4501,30 @@ int main() {
             check(invoked,"shock diagnostic cancellation test did not reach search");
             check(outcome.status=="partial" && outcome.points.size()==1 && outcome.points[0].shock_segment_search && outcome.points[0].shock_segment_search->attempts[0].pressure_trace,
                   "cancelled shock diagnostic trace lost");
-            check(outcome.points[0].error.find("Calculation cancelled")!=std::string::npos,
-                  "shock diagnostic cancellation reason missing");
+            check(outcome.points[0].error.find("Calculation cancelled")!=std::string::npos &&
+                  !outcome.points[0].shock_result && !outcome.points[0].shock_velocity_result,
+                  "shock diagnostic cancellation reason missing or cancelled root promoted");
             check(dos_json(outcome).find("\"pressure_trace\":{\"status\":\"cancelled\"")!=std::string::npos,
                   "cancelled shock diagnostic missing from JSON");
+        }
+        {
+            // Several local solutions must remain alternatives. No one
+            // segment may silently become the result of the entire point.
+            testing::ScopedShockSegmentOverride hook([] {
+                ShockSegmentSearch diagnostic;
+                diagnostic.plan.emplace();diagnostic.plan->segments.resize(2);
+                diagnostic.attempts.resize(2);
+                for(auto& attempt:diagnostic.attempts) {
+                    attempt.status=ShockSegmentStatus::found;
+                    attempt.result.emplace();
+                }
+                return diagnostic;
+            });
+            DosOptions opts;opts.shock_temperature_auto=true;
+            const auto outcome=execute_dos(parse_dos("<Noion<Shock>P=.1,I=600,V=2.5,WS=500,(98%Ar),(2%C);"),opts,data);
+            const auto& point=outcome.points.at(0);
+            check(outcome.status=="partial" && point.shock_segment_search && !point.shock_result &&
+                  !point.shock_velocity_result && !point.error.empty(),"ambiguous WS result promoted");
         }
         {
             // Cancellation after a completed search but before its outer

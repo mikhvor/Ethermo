@@ -123,6 +123,66 @@ CheckedEntropy verify_entropy_scan(const Result& v,const SegmentPointInput& inpu
     if(!std::isfinite(balance.total)||!std::isfinite(scale)||scale<=0||!std::isfinite(v.properties.entropy_J_per_K)||std::abs(balance.total-v.properties.entropy_J_per_K)>1e-9*scale)throw std::runtime_error("Entropy scan verification failed");
     return {balance.total,scale,balance.condensed};
 }
+// The verified nickel transition can have dS/dT < 0 despite positive
+// printed Cp. Restrict this inverse to one continuous side of that join.
+// All samples, including the final repeat, are checked direct P,T or V,T states.
+template<class Inverse,class Probe>
+std::optional<Inverse> decreasing_nickel_root(const SegmentPointInput& input,double lo,double hi,
+        const std::vector<std::string>& names,const std::vector<Species>& catalog,
+        const CalculationBudget* budget,unsigned limit,const Probe& probe) {
+    if(!input.allow_condensed_entropy || lo<=699 || hi>=701 ||
+       !allowed("Ni(c)",names,input.fixed_species))return {};
+    const auto& ni=lookup(catalog,"Ni(c)",budget);
+    if(!astra_transition_join(ni,700) || !astra_transition_active(ni,lo) ||
+       !astra_transition_active(ni,hi) || !(hi<700 || lo>=std::nextafter(700.f,701.f)))return {};
+    const auto has_nickel=[](const Result& r) {
+        return std::any_of(r.amounts.begin(),r.amounts.end(),[](const auto& a) {
+            return a.name=="Ni(c)" && a.condensed && a.moles>0;
+        });
+    };
+    const auto sample=[&](double t) {
+        auto state=probe(t);
+        const auto balance=verify_entropy_scan(state,input,t,names,catalog,budget);
+        return std::make_pair(std::move(state),balance);
+    };
+    auto left=sample(lo),right=sample(hi);
+    if(!has_nickel(left.first) || !has_nickel(right.first))return {};
+    const auto target=input.target_entropy_J_per_K;
+    double a=left.second.total-target,b=right.second.total-target;
+    if(!(a>b))return {};
+    constexpr double tolerance=1e-8+64*std::numeric_limits<double>::epsilon();
+    const bool lm=std::abs(a)<=tolerance*left.second.scale,rm=std::abs(b)<=tolerance*right.second.scale;
+    if(lm && rm)throw std::runtime_error("Ni(c): неоднозначная температура по энтропии.");
+    if(!lm && !rm && !(a>0 && b<0))return {};
+    const double lower=lo,upper=hi;
+    for(unsigned i=0;i<=limit;++i) {
+        const double t=lm ? lo : rm ? hi : lo+(hi-lo)/2;
+        if(!lm && !rm && (t==lo || t==hi))break;
+        if(!lm && !rm && i==limit)break;
+        auto mid=sample(t);
+        const double f=mid.second.total-target,eps=1e-9*mid.second.scale;
+        if(!has_nickel(mid.first) || !std::isfinite(f) || f>a+eps || f<b-eps)
+            throw std::runtime_error("Ni(c): убывание энтропии на участке не подтверждено.");
+        if(lm || rm || std::abs(f)<=eps) {
+            const double delta=std::max((upper-lower)*1e-4,t*1e-7);
+            for(double near:{std::max(lower,t-delta),std::min(upper,t+delta)}) {
+                if(near==t)continue;
+                auto adjacent=sample(near);
+                const double change=adjacent.second.total-mid.second.total;
+                const double noise=64*std::numeric_limits<double>::epsilon()*std::max(mid.second.scale,adjacent.second.scale);
+                if(!has_nickel(adjacent.first) || (near<t ? change : -change)<=noise)
+                    throw std::runtime_error("Ni(c): убывание энтропии вблизи решения не подтверждено.");
+            }
+            auto verified=sample(t);
+            const double residual=verified.second.total-target;
+            if(!has_nickel(verified.first) || std::abs(residual)>tolerance*verified.second.scale)
+                throw std::runtime_error("Ni(c): прямой расчёт не подтвердил заданную энтропию.");
+            return Inverse{std::move(verified.first),target,residual,verified.second.scale,{lo,hi},lm || rm ? 0u : i+1,{}};
+        }
+        if(f>0) {lo=t;a=f;} else {hi=t;b=f;}
+    }
+    throw std::runtime_error("Ni(c): не удалось уточнить температуру по энтропии.");
+}
 std::string model_warning(const SegmentPointPlan& point,const SegmentCoverage& coverage,std::size_t max) {
     std::string warning="Only catalog species were considered; missing phases and physical completeness are unverified.";
     if(warning.size()>max)throw OutputLimit{};
@@ -283,6 +343,13 @@ SegmentExecution execute_segment_search(const std::vector<SegmentPointInput>& po
                 };
                 const auto entropy_search=[&](auto request,auto solver) {
                     request.allow_condensed=input.allow_condensed_entropy;
+                    using Inverse=decltype(solve_bracket(request,solver));
+                    if(auto nickel=decreasing_nickel_root<Inverse>(input,request.minimum_K,request.maximum_K,
+                            names,catalog,budget,limits.max_iterations_per_bracket,probe)) {
+                        attempt.decreasing_entropy=true;
+                        nickel->warnings.push_back("Ni(c): decreasing entropy verified by direct equilibrium. Volume includes only ideal gas.");
+                        return std::move(*nickel);
+                    }
                     try {return solve_bracket(request,solver);}
                     catch(const TPNumericalError&) {}
                     catch(const EntropyCondensed&) {}
@@ -370,6 +437,8 @@ SegmentExecution execute_segment_search(const std::vector<SegmentPointInput>& po
                       const auto error_length=std::strlen(e.what());if(error_length>limits.max_estimated_output_bytes/2)throw OutputLimit{};
                       add(bytes,2*error_length,limits.max_estimated_output_bytes);add(bytes,256,limits.max_estimated_output_bytes);
                       std::string reason;append_bounded(reason,e.what(),limits.max_estimated_output_bytes);append_skipped(reason,skipped,limits.max_estimated_output_bytes);add_string(bytes,reason,limits.max_estimated_output_bytes);
+                      if(const auto* miss=dynamic_cast<const InverseBracketError*>(&e))
+                          attempt.unmatched_endpoints=miss->endpoints;
                       attempt.reason=std::move(reason);attempt.status=SegmentAttemptStatus::failed;
                   }
             }

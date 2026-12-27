@@ -1,5 +1,6 @@
 #include "shock_segment_search.hpp"
 #include "dos_parser.hpp"
+#include "flow_fixed.hpp"
 #include <algorithm>
 #include <cmath>
 #include <iomanip>
@@ -11,28 +12,54 @@
 
 namespace ethermo {
 namespace {
+// Keep the fixed rows in the temperature plan, even when they exhaust
+// an element. Their fits limit the search but cannot be free candidates.
+struct ShockFeed {
+    ElementVector free;
+    std::vector<std::string> excluded;
+};
+ShockFeed shock_feed(const ShockRequest& input,const std::vector<std::string>& exclusions,
+                     const std::vector<Species>& catalog,const CalculationBudget& budget) {
+    ShockFeed feed{input.element_moles,exclusions};
+    if(input.fixed_species.empty())return feed;
+    budget.checkpoint();
+    feed.free=dos_fixed_inventory(input.element_moles,input.fixed_species,catalog).free;
+    for(const auto& row:catalog) {
+        budget.checkpoint();
+        if(detail::is_fixed_gas(input.fixed_species,row.name)) {
+            if(std::find(exclusions.begin(),exclusions.end(),row.name)!=exclusions.end())
+                throw std::runtime_error("Shock: FIX and DEL refer to "+row.name);
+        } else if(!dos_species_compatible(row.atoms,feed.free) && dos_species_compatible(row.atoms,input.element_moles) &&
+                  std::find(exclusions.begin(),exclusions.end(),row.name)==exclusions.end())
+            feed.excluded.push_back(row.name);
+    }
+    return feed;
+}
+std::string required_gas_error(const ShockRequest& input,const std::string& name) {
+    if(detail::is_fixed_gas(input.fixed_species,name))return "Shock: нет данных для газа FIX="+name;
+    return "В таблице Inbibl/Incomp нет данных для "+name;
+}
 // An Incomp base can contain several phases with disjoint intervals.
 // Keep their coverage in the diagnostics without requiring all phases at once.
 const ShockTemperatureSpecies* missing_required_gas(const ShockRequest& input,
         const ShockTemperaturePlan& plan,const ShockTemperatureCoverage& coverage) {
-    if(!input.require_complete_gases)return nullptr;
     for(auto k:coverage.unavailable) {
         const auto& row=plan.species.at(k);
-        if(!row.condensed)return &row;
+        if(!row.condensed && (input.require_complete_gases || detail::is_fixed_gas(input.fixed_species,row.name)))return &row;
     }
     return nullptr;
 }
 
 // A temperature gap is known before any pressure trial. Do not classify a
 // permanently missing carrier, numerical failure or balance error as a gap.
-std::string missing_carriers(const ElementVector& feed,const ShockTemperaturePlan& plan,
+std::string missing_carriers(const ElementVector& feed,const detail::FixedGases& fixed,const ShockTemperaturePlan& plan,
                              const ShockTemperatureCoverage& coverage,bool allow_condensed) {
     if(coverage.unavailable.empty())return {};
     std::bitset<element_count> missing,elsewhere;
     for(std::size_t e=0;e<element_count;++e)if(feed[e]>0)missing.set(e);
     for(auto k:coverage.available) {
         const auto& row=plan.species.at(k);
-        if(allow_condensed || !row.condensed)missing &= ~row.elements;
+        if((allow_condensed || !row.condensed) && !detail::is_fixed_gas(fixed,row.name))missing &= ~row.elements;
     }
     if(missing.none())return {};
     for(auto k:coverage.unavailable) {
@@ -56,17 +83,18 @@ ShockPSSearch search_shock_ps(const ShockRequest& input, bool extend_if_missing,
        extension_bounds->at(0)>input.minimum_K || extension_bounds->at(1)<input.maximum_K))
         throw std::runtime_error("Shock PS requested interval exceeds model limits");
     ShockPSSearch out;
+    const auto feed=shock_feed(input,exclusions,catalog,budget);
     const auto plan_for=[&](double lo,double hi) {
         return plan_shock_temperature_segments(input.element_moles,input.ionized,
-                                               exclusions,lo,hi,catalog,{},&budget);
+                                               feed.excluded,lo,hi,catalog,{},&budget);
     };
     const auto main=plan_for(input.minimum_K,input.maximum_K);
     auto evaluate=[&](const ShockTemperaturePlan& plan,const ShockTemperatureCoverage& coverage,
                       double lo,double hi) {
         budget.checkpoint();
         if(const auto* gas=missing_required_gas(input,plan,coverage))
-            throw std::runtime_error("В таблице Inbibl/Incomp нет данных для "+gas->name);
-        if(auto gap=missing_carriers(input.element_moles,plan,coverage,true);!gap.empty())
+            throw std::runtime_error(required_gas_error(input,gas->name));
+        if(auto gap=missing_carriers(feed.free,input.fixed_species,plan,coverage,true);!gap.empty())
             throw std::runtime_error(gap);
         auto q=input;
         q.minimum_K=lo;q.maximum_K=hi;q.budget=&budget;
@@ -77,13 +105,13 @@ ShockPSSearch search_shock_ps(const ShockRequest& input, bool extend_if_missing,
             const auto& row=plan.species.at(index);
             if(row.condensed)q.allow_condensed=true;
             else gas=true;
-            q.candidates.push_back(row.name);
+            if(!detail::is_fixed_gas(q.fixed_species,row.name))q.candidates.push_back(row.name);
         }
         if(!gas)throw std::runtime_error("Нет доступных газов");
         if(q.ionized) {
-            validate_ion_candidates(q.element_moles,lo,q.candidates,catalog,true,exclusions,&budget);
-            if(hi!=lo)validate_ion_candidates(q.element_moles,hi,q.candidates,catalog,true,exclusions,&budget);
-            validate_automatic_neutral_coverage(q.element_moles,q.candidates,catalog,exclusions,{},&budget);
+            validate_ion_candidates(feed.free,lo,q.candidates,catalog,true,exclusions,&budget,q.fixed_species);
+            if(hi!=lo)validate_ion_candidates(feed.free,hi,q.candidates,catalog,true,exclusions,&budget,q.fixed_species);
+            validate_automatic_neutral_coverage(feed.free,q.candidates,catalog,exclusions,q.fixed_species,&budget);
         }
         auto root=solve_shock_ps(q,catalog);
         budget.checkpoint();
@@ -101,7 +129,7 @@ ShockPSSearch search_shock_ps(const ShockRequest& input, bool extend_if_missing,
     const auto same_set=[&](const auto& item){return item.coverage.available==ids;};
     bool simple=!missing_required_gas(input,main,first.coverage) &&
         !tiny(input.minimum_K,input.maximum_K) && !ids.empty() &&
-        missing_carriers(input.element_moles,main,first.coverage,true).empty() &&
+        missing_carriers(feed.free,input.fixed_species,main,first.coverage,true).empty() &&
         std::all_of(main.boundaries.begin(),main.boundaries.end(),same_set) &&
         std::all_of(main.segments.begin(),main.segments.end(),same_set) &&
         std::none_of(ids.begin(),ids.end(),[&](auto i){return main.species[i].condensed;});
@@ -217,9 +245,11 @@ ShockSegmentSearch search_shock_segments(const ShockRequest& input, double jump,
     if (input.budget && input.budget != &budget)
         throw std::runtime_error("Conflicting shock segment calculation budgets");
     ShockSegmentSearch out;
+    ShockFeed feed;
     try {
+        feed=shock_feed(input,exclusions,catalog,budget);
         out.plan = plan_shock_temperature_segments(input.element_moles, input.ionized,
-            exclusions, input.minimum_K, input.maximum_K, catalog, {}, &budget);
+            feed.excluded, input.minimum_K, input.maximum_K, catalog, {}, &budget);
     } catch (const CalculationCancelled& e) {
         out.interrupted = true; out.stop_reason = e.what(); return out;
     }
@@ -231,7 +261,8 @@ ShockSegmentSearch search_shock_segments(const ShockRequest& input, double jump,
         const auto& s = plan.segments[i]; auto& a = out.attempts[i];
         for (auto k : s.coverage.available) {
             const auto& v = plan.species.at(k);
-            (v.condensed && !input.allow_condensed ? a.omitted_condensed : a.candidates).push_back(v.name);
+            if(!detail::is_fixed_gas(input.fixed_species,v.name))
+                (v.condensed && !input.allow_condensed ? a.omitted_condensed : a.candidates).push_back(v.name);
         }
         for (auto k : s.coverage.unavailable) {
             const auto& v = plan.species.at(k);
@@ -264,20 +295,20 @@ ShockSegmentSearch search_shock_segments(const ShockRequest& input, double jump,
                 // Coverage is known before any pressure trial. In particular
                 // the default electron fit may extend beyond every gas.
                 attempt.status=ShockSegmentStatus::failed;
-                attempt.error="В таблице Inbibl/Incomp нет данных для "+gas->name;
+                attempt.error=required_gas_error(input,gas->name);
                 continue;
             }
-            if(auto gap=missing_carriers(input.element_moles,plan,segment.coverage,input.allow_condensed);!gap.empty()) {
+            if(auto gap=missing_carriers(feed.free,input.fixed_species,plan,segment.coverage,input.allow_condensed);!gap.empty()) {
                 attempt.status=ShockSegmentStatus::failed;
                 attempt.error=std::move(gap);
                 out.skipped_missing_elements=true;
                 continue;
             }
-            if (attempt.candidates.empty()) throw std::runtime_error("No available gas candidates");
+            if (attempt.candidates.empty() && input.fixed_species.empty()) throw std::runtime_error("No available gas candidates");
             if (input.ionized) {
-                validate_ion_candidates(input.element_moles,segment.first_interior_K,attempt.candidates,catalog,true,exclusions,&budget);
-                validate_ion_candidates(input.element_moles,segment.last_interior_K,attempt.candidates,catalog,true,exclusions,&budget);
-                validate_automatic_neutral_coverage(input.element_moles,attempt.candidates,catalog,exclusions,{},&budget,!input.allow_condensed);
+                validate_ion_candidates(feed.free,segment.first_interior_K,attempt.candidates,catalog,true,exclusions,&budget,input.fixed_species);
+                validate_ion_candidates(feed.free,segment.last_interior_K,attempt.candidates,catalog,true,exclusions,&budget,input.fixed_species);
+                validate_automatic_neutral_coverage(feed.free,attempt.candidates,catalog,exclusions,input.fixed_species,&budget,!input.allow_condensed);
             }
             auto q = input;
             q.minimum_K = segment.first_interior_K;

@@ -170,7 +170,7 @@ Answer inverse(const InverseRequest& r, const std::vector<Species>& data,
         return finish(std::move(a),0);
     }
     auto b = probe(hi); double fb = b.value-r.target;
-    if (a.active != b.active) throw std::runtime_error("MX V inverse bracket changes active phases");
+    if (a.active != b.active) throw MXPhaseMismatch("MX V inverse bracket changes active phases");
     const bool bm = std::abs(fb) <= tol*b.scale;
     if (am && bm) throw std::runtime_error("Ambiguous MX V inverse root");
     if (am) return finish(std::move(a),0);
@@ -179,7 +179,7 @@ Answer inverse(const InverseRequest& r, const std::vector<Species>& data,
     for (unsigned i = 1; i <= limit; ++i) {
         checkpoint(r.budget); double t = lo+(hi-lo)/2;
         if (t == lo || t == hi) throw std::runtime_error("MX V inverse bracket exhausted");
-        auto p = probe(t); if (p.active != a.active) throw std::runtime_error("MX V inverse bracket changes active phases");
+        auto p = probe(t); if (p.active != a.active) throw MXPhaseMismatch("MX V inverse bracket changes active phases");
         double f = p.value-r.target;
         if (!std::isfinite(f) || f < fa-tol*p.scale || f > fb+tol*p.scale) throw std::runtime_error("MX V inverse property is not monotonic");
         if (std::abs(f) <= tol*p.scale) return finish(std::move(p),i);

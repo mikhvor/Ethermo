@@ -5,6 +5,32 @@
 #include <stdexcept>
 using namespace ethermo;
 void check(bool v,const char* m){if(!v)throw std::runtime_error(m);}
+void binary_carrier_test(const std::vector<Species>& data) {
+ IdealTPRequest tp;
+ tp.element_moles[*element_index("K")]=20;
+ tp.element_moles[*element_index("Na")]=10;
+ tp.element_moles[*element_index("Ar")]=.25;
+ tp.gas_species={"Ar","K","Na","K2","Na2","KNa"};
+ tp.condensed_groups={{"K(L)","Na(L)"}};
+ bool gas_only=false,liquid=false;
+ for(double t:{1100.,1200.,1300.})for(double pressure:{70000.,450000.,900000.}) {
+  tp.temperature_K=t;
+  tp.pressure_Pa=pressure;
+  const auto reference=solve_ideal_tp(tp,data);
+  const auto volume=reference.result.properties.ideal_gas_volume_m3;
+  const auto solved=solve_ideal_tv({t,volume,tp.element_moles,tp.gas_species,tp.condensed_groups},data);
+  const auto& state=solved.result;
+  check(std::abs(state.pressure_Pa/pressure-1)<1e-8 &&
+        std::abs(state.properties.ideal_gas_volume_m3/volume-1)<1e-10,"carrier volume or pressure mismatch");
+  check(state.max_kkt_residual<1e-8 && reference.phase_indices==solved.phase_indices &&
+        reference.result.amounts.size()==state.amounts.size(),"carrier equilibrium");
+  for(size_t i=0;i<state.amounts.size();++i)
+   check(std::abs(state.amounts[i].moles-reference.result.amounts[i].moles)<1e-8,"carrier composition");
+  gas_only|=state.amounts.back().moles==0;
+  liquid|=state.amounts.back().moles>0;
+ }
+ check(liquid && gas_only,"carrier test needs both phase sets");
+}
 void ion_volume_test(const std::vector<Species>& data) {
  IdealTPRequest tp;
  tp.temperature_K=1300;
@@ -76,6 +102,42 @@ void molecular_volume_test() {
   check(std::abs(state.properties.ideal_gas_volume_m3/tv.volume_m3-1)<1e-10 &&
         std::abs((ga+gb)*scale*standard_pressure/state.pressure_Pa-1)<1e-10 &&
         state.max_kkt_residual<=1e-9,"molecular pressure verification");
+ }
+}
+void ternary_volume_test() {
+ // At zero potentials a gas, an ideal ternary solution and pure D coexist
+ // at half the standard pressure. Changing V moves material between them.
+ for(bool ion:{false,true}) {
+  const double a=ion?.20:.25,d=ion?.45:.50;
+  std::vector<Species> phases{
+   {"A",{1},false,{},true,-std::log(.5*a),""},{"B",{0,1},false,{},true,-std::log(.075),""},
+   {"C",{0,0,1},false,{},true,-std::log(.05),""},{"D",{0,0,0,1},false,{},true,-std::log(.5*d),""},
+   {"A+",{1},false,{},true,-std::log(.025),"",1},{"e-",{},false,{},true,-std::log(.025),"",-1},
+   {"A(c)",{1},true,{},true,-std::log(.5),""},{"B(c)",{0,1},true,{},true,-std::log(.3),""},
+   {"C(c)",{0,0,1},true,{},true,-std::log(.2),""},{"D(c)",{0,0,0,1},true,{},true,0,""}};
+  IdealTPRequest q{1000,.5*standard_pressure,{1.1,.66,.44,1.2},{"A","B","C","D"},
+                   {{"A(c)","B(c)","C(c)"},{"D(c)"}}};
+  if(ion)q.gas_species.insert(q.gas_species.end(),{"A+","e-"});
+  const auto amounts=[&](double gas) {
+   std::vector<Amount> v{{"A",false,a*gas},{"B",false,.15*gas},{"C",false,.1*gas},{"D",false,d*gas}};
+   if(ion)v.insert(v.end(),{{"A+",false,.05*gas,1},{"e-",false,.05*gas,-1}});
+   v.insert(v.end(),{{"A(c)",true,1.1-.25*gas},{"B(c)",true,.66-.15*gas},
+                     {"C(c)",true,.44-.1*gas},{"D(c)",true,1.2-d*gas}});
+   return v;
+  };
+  Result seed{};
+  seed.temperature_K=q.temperature_K;seed.pressure_Pa=q.pressure_Pa;
+  seed.input_element_moles=q.element_moles;seed.ionized=ion;seed.amounts=amounts(.4);
+  const double volume=.1*gas_constant*q.temperature_K/q.pressure_Pa;
+  const auto state=ion ? detail::retry_ion_ideal_tv(q,phases,volume,seed) :
+                         detail::retry_ideal_tv(q,phases,volume,seed);
+  const auto expected=amounts(.1);
+  check(state.result.amounts.size()==expected.size() && state.result.max_kkt_residual<1e-9 &&
+        std::abs(state.result.pressure_Pa/q.pressure_Pa-1)<1e-10 &&
+        std::abs(state.result.properties.ideal_gas_volume_m3/volume-1)<1e-10,"ternary saturation at fixed volume");
+  for(size_t i=0;i<expected.size();++i)
+   check(state.result.amounts[i].name==expected[i].name &&
+         std::abs(state.result.amounts[i].moles/expected[i].moles-1)<1e-9,"ternary solution did not re-equilibrate");
  }
 }
 void saturated_solid_volume_test() {
@@ -162,9 +224,11 @@ void paired_volume_test() {
 }
 int main(){try{
  paired_volume_test();
+ ternary_volume_test();
  saturated_solid_volume_test();
  molecular_volume_test();
  const auto& data=nasa_species();
+ binary_carrier_test(data);
  ion_volume_test(data);
  IdealTPRequest tp;tp.temperature_K=1300;tp.pressure_Pa=450000;
  tp.element_moles[*element_index("K")]=1;tp.element_moles[*element_index("Na")]=1;

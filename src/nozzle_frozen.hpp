@@ -4,15 +4,45 @@
 #include "nozzle_throat.hpp"
 #include <optional>
 #include <functional>
+#include <map>
+#include <string_view>
 namespace ethermo {
 // The frozen composition includes every phase present at the freeze point.
 // Only the gas contributes to volume. Extensive values use the request's mass basis.
 struct NozzleAreaGap;
+struct FrozenColdLimit : std::runtime_error { using std::runtime_error::runtime_error; };
+struct FrozenFitLimit final : FrozenColdLimit { using FrozenColdLimit::FrozenColdLimit; };
+using FrozenPressureErrors=std::map<double,std::string>;
 struct FrozenFlowOptions {
     bool condensed{}; // Pure condensed phases share the gas velocity.
     bool automatic_bounds{}; // Permit a colder retry within the original time limit.
     FrozenSearch* search{}; // DOS diagnostics, owned by a single point.
     std::vector<NozzleAreaGap>* area_gaps{}; // Opt in to independent DOS area targets.
+    FrozenPressureErrors* pressure_errors{}; // Pa, only requested pressure sections.
+
+    // Only set when Tfr is unreachable and the equilibrium fit has
+    // a verified discontinuity at the lower end of the search.
+    std::string_view equilibrium_fit_limit{};
+
+    // Keep a discontinuity on the way to an outlet local to the requested
+    // outlet. Never suppress a failed path to the throat, a numerical
+    // error, a cancellation, or a failed internal pressure probe.
+    template<class Append>
+    void append_pressure(double pressure_Pa,Append append) const {
+        try {append();}
+        catch(const SaturationPressureGap& e) {
+            if(!pressure_errors || e.pressure_Pa!=pressure_Pa)throw;
+            pressure_errors->emplace(pressure_Pa,e.what());
+        }
+        catch(const FrozenFitLimit& e) {
+            if(!pressure_errors)throw;
+            pressure_errors->emplace(pressure_Pa,e.what());
+        }
+        catch(const PSEntropyBelowRange&) {
+            if(!pressure_errors || equilibrium_fit_limit.empty())throw;
+            pressure_errors->emplace(pressure_Pa,equilibrium_fit_limit);
+        }
+    }
 };
 // At an exact phase boundary the colder side need not include an
 // inactive condensate whose first data point is the chamber itself.
@@ -81,6 +111,7 @@ struct FrozenTfrCriticalSection {
 struct FrozenTfrCriticalResult {
     FrozenTfrCriticalSection throat;
     std::optional<double> sound_speed_m_s;
+    std::optional<ThroatSoundLimits> sound_limits;
     double reference_enthalpy_J{};
     std::array<double,2> search_pressure_bracket_Pa{};
     std::optional<FreezeTemperaturePoint> freeze_point;

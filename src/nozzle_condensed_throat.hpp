@@ -10,5 +10,5 @@ struct FrozenSearch;
 NozzleThroatResult solve_nozzle_condensed_throat(const NozzleRequest&,
                                                  const std::vector<Species>&,FrozenSearch* = nullptr);
 NozzleThroatResult solve_nozzle_condensed_throat_strict(const NozzleRequest&,
-                                                 const std::vector<Species>&, ThroatTrace&);
+                                                 const std::vector<Species>&, ThroatTrace&, FrozenSearch* = nullptr);
 }

@@ -18,6 +18,9 @@ struct MXCatalogScope {
     // The merged BAS and Incomp rows, owned by the caller.
     const std::vector<Species>* overlay{};
 };
+// Remove unavailable, unparameterized extras only when an original
+// nonideal group remains binary. The submitted source text is preserved.
+std::unique_ptr<DosJob> filter_binary_mx(const DosJob&,const CalculationBudget&);
 // A matching Incomp row can supply the properties of a missing BAS
 // component. The solution still needs an independently identified phase.
 std::string missing_mx_overlay_component(const DosJob&,const ElementVector&,double,const CalculationBudget*);
@@ -38,6 +41,7 @@ struct ResolvedDosMixtures {
     std::vector<std::string> warnings;
     std::vector<std::pair<std::string,std::string>> source_to_catalog;
     std::vector<std::string> require_absent;
+    std::string phase_warning;
 };
 ResolvedDosMixtures resolve_dos_mixtures(const DosJob& job, double temperature_K,
     const ElementVector& active_elements, const std::vector<std::string>& candidates,

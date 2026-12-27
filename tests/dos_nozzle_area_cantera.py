@@ -142,3 +142,55 @@ for t0 in (950., 1000., 1100., 1200.):
             for section, astra_t in zip(sections, (1027.95, middle, 479.141)):
                 near(section['exit_state']['temperature_K'], astra_t, .002)
 print('FOTH/DOTH: N2 supersonic area ratios match Cantera/SciPy and selected ASTRA cases')
+
+# With N fixed, the remaining nitrogen can only be N2. Cantera's
+# constant-composition isentrope is an independent reference for both
+# nozzle models, including a specified freeze temperature on either side
+# of the throat. Use the same input mass basis as the DOS reader.
+species, phases, _ = nasa.load_species(['N', 'N2'])
+gas = ct.Solution(name='fixed-N', thermo='ideal-gas', species=[species['N'], species['N2']])
+t0 = 2000.
+for atomic_n in (.1, 7.):
+    amounts = {'N': atomic_n, 'N2': (1/.0140067-atomic_n)/2}
+    n_mol = sum(amounts.values())
+    gas.TPX = t0, p0, amounts
+    entropy = gas.entropy_mass
+    h0 = gas.enthalpy_mole/1000*n_mol
+    critical_pressure, critical_flux = critical_state()
+    sonic_t = state(critical_pressure)[0]
+    for model, freeze in (('', ''), ('<Frex', ''), ('<Frex', ',Tfr=1500'), ('<Frex', ',Tfr=1850'),
+                          ('<Frex', f',Tfr={sonic_t:.6f}')):
+        for target, ratio in (('FOTH=KP,2', 2.), ('DOTH=KP,1.5', 2.25), ('PA=KP,.02', None)):
+            source = f'<Noion{model}>P=.2,T=2000,{target}{freeze},(100%N2),FIX=N-{atomic_n};'
+            sections = success(source)
+            assert len(sections) == 2, source
+            expected = reference(ratio) if ratio else (20000., state(20000.))
+            for section, (p, values) in zip(sections, [(critical_pressure, state(critical_pressure)), expected]):
+                actual = section['exit_state']
+                moles = {s['name']: s['amount_mol'] for s in actual['species']}
+                assert moles['N'] == atomic_n
+                near(moles['N2'], amounts['N2'], 1e-10)
+                near(actual['pressure_Pa'], p)
+                near(actual['temperature_K'], values[0])
+                near(section['velocity_m_s'], values[2])
+                near(section['mass_flux_kg_m2_s'], values[3])
+print('Fixed N: both nozzle models conserve atomic N and match Cantera/SciPy')
+
+# Independent gases can span more than one NASA polynomial. A loose
+# entropy solve can move the peak by almost a kelvin at high T0.
+inert, _, _ = nasa.load_species(['Ar', 'Ne', 'He'])
+for t0, keys in [(2000., ['Ar']), (4500., ['Ar', 'Ne']), (9000., ['He'])]:
+    gas = ct.Solution(name='inert', thermo='ideal-gas', species=[inert[k] for k in keys])
+    gas.TPX = t0, p0, {k: 1 for k in keys}
+    n_mol = 1000/gas.mean_molecular_weight
+    h0 = gas.enthalpy_mole/1000*n_mol
+    entropy = gas.entropy_mass
+    critical_pressure, _ = critical_state()
+    expected_t = state(critical_pressure)[0]
+    for model in ('', '<Frex'):
+        feed = ','.join(f'[{k}]=1' for k in keys)
+        throat, = success(f'<Noion{model}>P=.2,T={t0},PA=KP,{feed};')
+        assert throat['critical']
+        near(throat['exit_state']['pressure_Pa'], critical_pressure, 2e-5)
+        assert abs(throat['exit_state']['temperature_K']-expected_t) < .02
+print('Inert gases: equilibrium and Frex peaks match Cantera/SciPy across NASA fits')

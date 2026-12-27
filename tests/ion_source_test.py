@@ -40,6 +40,8 @@ chlorides = {"KCL":"0", "K2CL2":"0", "NaCL":"0", "Na2CL2":"0",
              "KCL(cr)":"1", "KCL(L)":"2", "NaCL(cr)":"1", "NaCL(L)":"2"}
 chloride_records = []
 metal_ion_records = []
+del_n2_names = {"N3": "N3", "N3H": "HN3"}
+del_n2_records = []
 
 
 def check_fits(name, line, fits):
@@ -53,7 +55,7 @@ def check_fits(name, line, fits):
         assert [float(v) for v in coefficients.split(",")] == expected, (name, "coefficients")
 
 
-for name in [*ions, "Kr", "Xe", *chlorides]:
+for name in [*ions, "Kr", "Xe", *chlorides, *del_n2_names]:
     hits = [i for i, line in enumerate(lines) if line[:18].strip() == name]
     assert len(hits) == 1, (name, "duplicate or missing record")
     i = hits[0]
@@ -61,7 +63,9 @@ for name in [*ions, "Kr", "Xe", *chlorides]:
     count = int(metadata[:2])
     assert count > 0 and metadata[51:52] == chlorides.get(name, "0"), name
     record = lines[i:i+2+3*count]
-    if name in chlorides:
+    if name in del_n2_names:
+        del_n2_records.extend(record)
+    elif name in chlorides:
         chloride_records.extend(record)
     elif name in {"Kr", "Xe"}:
         kr_xe_neutrals.extend(record)
@@ -96,7 +100,11 @@ for name in [*ions, "Kr", "Xe", *chlorides]:
             [(298.15, 1000.0), (1000.0, 6000.0), (6000.0, 20000.0)]
     if name in {"Kr", "Xe", "Kr+", "Xe+"}:
         assert atoms == {name.rstrip("+").upper(): 1}
-    if name in {"Kr", "Xe"} or name in chlorides:
+    if name in del_n2_names:
+        assert atoms == ({"N": 3} if name == "N3" else {"N": 3, "H": 1})
+        assert [(float(record[i][:11]), float(record[i][11:22])) for i in range(2, len(record), 3)] == [
+            (300, 1000), (1000, 6000)]
+    if name in {"Kr", "Xe"} or name in chlorides or name in del_n2_names:
         assert electron is None
         charge = 0
     else:
@@ -104,6 +112,7 @@ for name in [*ions, "Kr", "Xe", *chlorides]:
         assert charge == (1 if name.endswith("+") else -1)
     assert (not atoms) == (name == "e-")
     ident = name.replace("CL", "Cl") if name in chlorides else aliases.get(name, name)
+    ident = del_n2_names.get(name, ident)
     prefix = '"' + ident + '", {'
     matches = [line for line in generated if line.startswith("{" + prefix)]
     assert len(matches) == 1, (name, "generated ID")
@@ -116,6 +125,8 @@ for name in [*ions, "Kr", "Xe", *chlorides]:
         assert line.endswith(", " + str(charge) + "},") or line.endswith(", " + str(charge) + "}"), (name, "charge")
     check_fits(name, line, [record[i:i+3] for i in range(2, len(record), 3)])
 
+assert hashlib.sha256(("\n".join(del_n2_records)+"\n").encode("utf-8")).hexdigest() == \
+    "f78ae68e6c492894fc88f4a940d2b45092ca0c14940b055f14413120fb737e90"
 assert hashlib.sha256(("\n".join(records)+"\n").encode("utf-8")).hexdigest() == \
     "8d6dc076d9b6adef72cd8cc4df15c6a354ce899dbaec62343e54b8672328b2e7"
 assert hashlib.sha256(("\n".join(zr_records)+"\n").encode("utf-8")).hexdigest() == \

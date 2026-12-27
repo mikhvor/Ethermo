@@ -49,19 +49,30 @@ static int run_dos(const std::vector<std::string>& args) {
             throw std::runtime_error("ASTRA report input "+std::to_string(report_job)+": "+decoded.error);
     } else decoded=report_input ? ethermo::decode_dos_report_file(bytes,encoding) : ethermo::decode_dos_document(bytes,encoding);
     auto job=ethermo::parse_dos(decoded.text);
-    if(!job.astra_user_database && !job.astra_overlay_database)
-        for(const auto& name:options.candidates) (void)ethermo::find_species(ethermo::nasa_species(),name);
     options.shock_temperature_auto=job.shock && job.shock_velocity_m_s && !tmin && options.candidates.empty();
     options.uv_temperature_auto=job.uv && !job.shock && !tmin &&
-        (options.candidates.empty() || (job.astra_overlay_database && job.mixtures.empty()));
-    if (options.candidates.empty() || job.astra_overlay_database)
-        ethermo::apply_local_astra_catalog(job, ethermo::local_astra_catalog_path());
+        (options.candidates.empty() || ((job.astra_overlay_database || job.astra_user_database) && job.mixtures.empty()));
+    ethermo::prepare_dos_products(job,options.candidates);
     if(decoded.from_report) job.warnings.push_back("Input extracted from ASTRA report; its previous calculated results were not imported.");
     if(decoded.ignored_after_eof) job.warnings.emplace_back(ethermo::dos_eof_tail_warning);
     auto result=ethermo::execute_dos(job,options,ethermo::nasa_species()); result.encoding=decoded.encoding;
     result.report_input_index=decoded.report_input_index;
     result.report_input_count=decoded.report_input_count;
-    std::cout << (output?ethermo::dos_report(result):ethermo::dos_json(result)) << '\n'; return result.status=="complete"?0:3;
+    auto text=output ? ethermo::dos_report(result) : ethermo::dos_json(result);
+#ifdef _WIN32
+    // stdout in text mode adds CR before every LF. A quoted DOS input
+    // may already contain CRLF. Preserve single CRs and empty lines.
+    if(output && text.find('\r')!=std::string::npos) {
+        size_t written=0;
+        for(size_t i=0;i<text.size();++i) {
+            if(text[i]=='\r' && i+1<text.size() && text[i+1]=='\n')continue;
+            text[written++]=text[i];
+        }
+        text.resize(written);
+    }
+#endif
+    std::cout << text << '\n';
+    return result.status=="complete"?0:3;
 }
 static int run(const std::vector<std::string>& args) {
     try {

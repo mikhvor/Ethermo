@@ -28,6 +28,15 @@ static void relative(double value,double expected,double tolerance,const char* l
 int main() { try {
     const auto& data=nasa_species();
     check(data.size()==449,"unexpected pinned NASA catalog size");
+    const auto& extended=nasa_species_with_del_n2();
+    check(extended.size()==451 && is_nasa_catalog(data) && is_nasa_catalog(extended),
+          "unexpected DEL=N2 catalog");
+    for(const auto* name:{"N3","HN3"}) {
+        const auto& gas=find_species(extended,name);
+        check(!gas.condensed && gas.charge==0 && gas.intervals.front().minimum_K==300 &&
+              gas.intervals.back().maximum_K==6000,"DEL=N2 gas outside verified intervals");
+        for(const auto& row:data)check(row.name!=name,"DEL=N2 gas in default catalog");
+    }
     const auto mass=[](const char* symbol) { const auto index=element_index(symbol); if(!index) throw std::runtime_error("unknown element"); const auto value=atomic_mass_g_mol(*index); if(!value) throw std::runtime_error("missing atomic mass"); return *value; };
     check(mass("C")==12.0107 && mass("H")==1.00794 && mass("O")==15.9994 && mass("N")==14.0067,"legacy CHON masses changed");
     check(mass("Fe")==55.845 && mass("Si")==28.0855 && mass("Cl")==35.453 && mass("Co")==58.9332,"NASA atomic mass mismatch");

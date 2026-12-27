@@ -19,6 +19,27 @@ std::string source_formula(const std::string& name) {
     if(!prefix || prefix==name.size())throw std::runtime_error("Invalid condensed MX component: "+name);
     return name.substr(prefix);
 }
+bool mx_component_matches(const Species& row,const DosMixtureComponent& component,const std::string& formula) {
+    return !row.synthetic && row.condensed && !row.charge && row.atoms==component.atoms &&
+           row.name.find('(')!=std::string::npos && dos_product_name_matches(row,formula);
+}
+// A component absent from every source will be dropped with a warning
+// by resolve_dos_mixtures. Changing the base cannot supply it. Check the
+// original rows too: a missing fit at this temperature is a different case.
+bool unknown_ideal_component(const DosJob& job,const DosMixtureComponent& component,
+                             const CalculationBudget* budget) {
+    if(has_nonideal_mx(job))return false;
+    const auto formula=source_formula(component.source_name);
+    const auto known=[&](const std::vector<Species>& rows) {
+        return std::any_of(rows.begin(),rows.end(),[&](const Species& row) {
+            if(budget)budget->checkpoint();
+            return mx_component_matches(row,component,formula);
+        });
+    };
+    return !(job.mx_catalog && known(job.mx_catalog->species)) &&
+           !(job.astra_user_species && known(*job.astra_user_species)) &&
+           !(job.incomp_base && known(job.incomp_base->rows)) && !known(nasa_species());
+}
 bool covers(const Species& s,double t,const CalculationBudget* budget) {
     return std::any_of(s.intervals.begin(),s.intervals.end(),[&](const Interval& v){if(budget)budget->checkpoint();return t>=v.minimum_K&&t<=v.maximum_K;});
 }
@@ -126,6 +147,32 @@ const DosExclusion* excluded_component(const DosJob& job,const DosMixtureCompone
     }
     return nullptr;
 }
+
+// Exceptions checked against DOS ASTRA for intact, explicitly given
+// oxide groups. Do not infer the phase of a pure compound from a group.
+bool oxide_group_allowed(const DosJob& job,const DosMixture& group,const std::vector<Species>& catalog,
+                         const ElementVector& feed,const std::string& name,double t,const CalculationBudget* budget) {
+    const bool iron=name=="FeO(c)" && group.components.size()==2;
+    const bool calcium=name=="CaO(c)" && group.components.size()==3;
+    if((!iron && !calcium) || job.hp || job.uv || job.ps || job.vs || has_nonideal_mx(job) ||
+       job.astra_overlay_database || !job.mx_catalog || &catalog!=&job.mx_catalog->species ||
+       job.mx_catalog->sha256!="681f7627879414639ce22877c412fc2dbab8df792b6c4619fad5b312a7fd5f28")return false;
+    // The caller already matched FeO or CaO. Verify every partner against
+    // both the original row and the free inventory for this composition.
+    const auto partner=[&](const std::string& id) {
+        const auto row=std::find_if(catalog.begin(),catalog.end(),[&](const Species& item) {
+            if(budget)budget->checkpoint();
+            return item.name==id;
+        });
+        if(row==catalog.end() || !covers(*row,t,budget) || !dos_species_compatible(row->atoms,feed))return false;
+        const auto phase=bas_phase(*row,t,t,budget);
+        if(phase.empty() || (calcium && phase!="liquid"))return false;
+        return std::any_of(group.components.begin(),group.components.end(),[&](const auto& c) {
+            return mx_component_matches(*row,c,source_formula(c.source_name)) && !excluded_component(job,c,budget);
+        });
+    };
+    return partner("SiO2(c)") && (!calcium || partner("Al2O3(c)"));
+}
 }
 
 // In a positive gas partition even a very negative chemical potential
@@ -192,6 +239,52 @@ std::vector<std::pair<std::size_t,Amount>> detail::reduce_mx_gases(IdealTPReques
     }
 }
 
+std::unique_ptr<DosJob> filter_binary_mx(const DosJob& job,const CalculationBudget& budget) {
+    if((job.mixtures.size()==1 && job.mixtures.front().components.size()==2) ||
+       job.hp || job.uv || job.ps || job.vs || job.ionized || job.shock || job.no_sol ||
+       !job.fixed_species.empty() || job.astra_user_species || !job.composition_points.empty() ||
+       !job.fuel_points.empty() || !has_nonideal_mx(job))return {};
+    // In Noion a disabled ion may already have been removed while
+    // loading BAS. Keep remaining ion names for normal DEL resolution.
+    if(std::any_of(job.exclusions.begin(),job.exclusions.end(),[](const auto& item) {
+        return item.condensed || !item.charge;
+    }))return {};
+
+    // A missing fit at the requested T or a different spelling of a known
+    // phase is not an absent condensate. BAS is filtered by feed, so only
+    // consider components whose elements are all present in this feed.
+    const auto known=[&](const auto& rows,const ElementVector& atoms) {
+        return std::any_of(rows.begin(),rows.end(),[&](const Species& row){
+            budget.checkpoint();
+            return row.condensed && row.atoms==atoms;
+        });
+    };
+    auto selected=std::make_unique<DosJob>(job);
+    std::set<AstraFormulaIdentity> names;
+    std::set<unsigned> ids;
+    for(auto& group:selected->mixtures) {
+        if((group.id!=1 && group.id!=2) || !ids.insert(group.id).second || group.components.empty())return {};
+        const auto missing=[&](const DosMixtureComponent& c) {
+            budget.checkpoint();
+            const auto formula=source_formula(c.source_name);
+            if(!names.insert(astra_formula_identity(formula)).second)
+                throw std::runtime_error("Duplicate MX component: "+c.source_name);
+            if(c.coefficients || !dos_species_compatible(c.atoms,job.elements) ||
+               known(nasa_species(),c.atoms) || (job.mx_catalog && known(job.mx_catalog->species,c.atoms)))return false;
+            selected->warnings.push_back("Компонент MX отсутствует в базе и исключён: "+c.source_name);
+            return true;
+        };
+        auto& members=group.components;
+        members.erase(std::remove_if(members.begin(),members.end(),missing),members.end());
+    }
+    auto& groups=selected->mixtures;
+    groups.erase(std::remove_if(groups.begin(),groups.end(),[](const auto& group) {
+        return group.components.empty();
+    }),groups.end());
+    if(groups.size()!=1 || groups.front().components.size()!=2)return {};
+    return selected;
+}
+
 std::string missing_mx_overlay_component(const DosJob& job,const ElementVector& feed,double t,
                                          const CalculationBudget* budget) {
     for(const auto& group:job.mixtures)for(const auto& c:group.components) {
@@ -200,8 +293,7 @@ std::string missing_mx_overlay_component(const DosJob& job,const ElementVector& 
         if(excluded_component(job,c,budget) && !has_nonideal_mx(job))continue;
         const auto matches=[&](const Species& row){
             if(budget)budget->checkpoint();
-            return row.condensed && row.atoms==c.atoms && covers(row,t,budget) &&
-                   dos_product_name_matches(row,formula);
+            return mx_component_matches(row,c,formula) && covers(row,t,budget);
         };
         const auto locate=[&](const auto& rows)->const Species* {
             const auto found=std::find_if(rows.begin(),rows.end(),matches);
@@ -211,6 +303,7 @@ std::string missing_mx_overlay_component(const DosJob& job,const ElementVector& 
         // phase. The point must report that ambiguity on either base.
         if(locate(*job.astra_user_species))continue;
         const auto* row=locate(job.incomp_base->rows);
+        if(!row && unknown_ideal_component(job,c,budget))continue;
         std::string detail;
         if(!row || bas_phase(*row,t,t,budget,&detail).empty())
             return "компонента MX "+c.source_name+" или его фазы"+detail;
@@ -225,6 +318,12 @@ std::string mx_catalog_gap(const DosJob& job,const DosOptions& opts,const MXCata
     const bool inverse=job.hp || job.uv || job.ps || job.vs;
     std::vector<std::pair<double,double>> ranges;
     const bool empirical=inverse && has_nonideal_mx(job);
+    const auto in_feed=[&](const DosMixtureComponent& c) {
+        checkpoint();
+        return std::any_of(scope.free_feeds.begin(),scope.free_feeds.end(),[&](const auto& feed){
+            return dos_species_compatible(c.atoms,feed);
+        });
+    };
     if(inverse){
         ranges.emplace_back(empirical?std::max(1100.,opts.t_min):opts.t_min,empirical?std::min(1300.,opts.t_max):opts.t_max);
     } else if(direct_temperature) {
@@ -236,22 +335,31 @@ std::string mx_catalog_gap(const DosJob& job,const DosOptions& opts,const MXCata
         for(double t:job.axis=="T"?job.values:job.values2)ranges.emplace_back(t,t);
     } else ranges.emplace_back(job.temperature_K,job.temperature_K);
     for(const auto& group:job.mixtures)for(const auto& c:group.components) {
-        checkpoint();
-        if(std::none_of(scope.free_feeds.begin(),scope.free_feeds.end(),[&](const auto& feed){return dos_species_compatible(c.atoms,feed);}))continue;
+        if(!in_feed(c))continue;
         const auto formula=source_formula(c.source_name);
         if(excluded_component(job,c,budget) && !has_nonideal_mx(job))continue;
         const auto found=std::find_if(catalog.begin(),catalog.end(),[&](const Species& row){
-            return row.condensed && row.atoms==c.atoms && dos_product_name_matches(row,formula);
+            checkpoint();
+            return mx_component_matches(row,c,formula);
         });
-        if(found==catalog.end())return "В ASTRA.BAS отсутствует компонент "+c.source_name+".";
+        if(found==catalog.end()) {
+            if(unknown_ideal_component(job,c,budget))continue;
+            return "В ASTRA.BAS отсутствует компонент "+c.source_name+".";
+        }
         for(const auto& [lo,hi]:ranges){
             checkpoint();
             if(!covers(*found,lo,budget) || !covers(*found,hi,budget))
                 return "В ASTRA.BAS нет данных для "+c.source_name+" при заданной температуре.";
-            if(!inverse && !scope.overlay && !job.astra_overlay_database && group.components.size()==1 &&
-               !has_nonideal_mx(job) && requires_absence(*found,lo))continue;
+            if(!inverse && !scope.overlay && !job.astra_overlay_database &&
+               !has_nonideal_mx(job) && requires_absence(*found,lo) &&
+               std::none_of(group.components.begin(),group.components.end(),[&](const auto& other) {
+                   return &other!=&c && in_feed(other) && !excluded_component(job,other,budget) &&
+                          !unknown_ideal_component(job,other,budget);
+               }))continue;
             std::string detail;
-            if(bas_phase(*found,lo,hi,budget,&detail).empty())
+            if(bas_phase(*found,lo,hi,budget,&detail).empty() &&
+               (scope.overlay || scope.free_feeds.size()!=1 ||
+                !oxide_group_allowed(job,group,catalog,scope.free_feeds.front(),found->name,lo,budget)))
                 return "Для "+c.source_name+" из ASTRA.BAS не удалось однозначно определить фазу"+detail+".";
         }
     }
@@ -310,7 +418,10 @@ std::optional<MXSearchRange> mx_alkali_search_limit(const DosJob& job,const DosO
             upper=std::min(upper,liquid.intervals.back().maximum_K);
             continue;
         }
-        if(formula!="K" && formula!="NA")return {};
+        if(formula!="K" && formula!="NA") {
+            if(unknown_ideal_component(job,component,budget))continue;
+            return {};
+        }
         // Only the pinned liquid range identifies the phase. The BAS
         // condensate polynomial alone can extend beyond that range.
         const auto& liquid=find_species(nasa_species(),formula=="K"?"K(L)":"Na(L)");
@@ -395,8 +506,7 @@ ResolvedDosMixtures resolve_dos_mixtures(const DosJob& job,double t,const Elemen
             std::vector<const Species*> matches,at_temperature;
             for(const auto& s:data) {
                 checkpoint();
-                if(s.synthetic||!s.condensed||s.charge||s.atoms!=component.atoms)continue;
-                if(s.name.find('(')==std::string::npos || !dos_product_name_matches(s,formula))continue;
+                if(!mx_component_matches(s,component,formula))continue;
                 matches.push_back(&s);if(covers(s,t,budget))at_temperature.push_back(&s);
             }
             if(matches.empty()) {result.warnings.push_back("Компонент MX отсутствует в базе и исключён: "+component.source_name);continue;}
@@ -407,13 +517,16 @@ ResolvedDosMixtures resolve_dos_mixtures(const DosJob& job,double t,const Elemen
                bas_phase(chosen,t,phase_maximum_K.value_or(t),budget).empty())
                 throw std::runtime_error("MX Incomp: по NASA не удалось однозначно определить фазу "+component.source_name+".");
             if(!resolved_names.insert(chosen.name).second)throw std::runtime_error("Duplicate resolved MX species: "+chosen.name);
-            if(job.mx_catalog && &data==&job.mx_catalog->species && !job.astra_overlay_database &&
-               !job.hp && !job.uv && !job.ps && !job.vs && group.components.size()==1 &&
-               !has_nonideal_mx(job) && requires_absence(chosen,t))
-                result.require_absent.push_back(chosen.name);
             resolved.species.push_back(chosen.name);
             result.source_to_catalog.emplace_back(component.source_name,chosen.name);
             result.pure_candidates.erase(std::remove_if(result.pure_candidates.begin(),result.pure_candidates.end(),[&](const std::string& n){checkpoint();return n==chosen.name;}),result.pure_candidates.end());
+        }
+        // A feed change, FIX or DEL can leave a pure phase in a group
+        // originally declared with multiple components.
+        if(resolved.species.size()==1 && job.mx_catalog && &data==&job.mx_catalog->species &&
+           !job.astra_overlay_database && !job.hp && !job.uv && !job.ps && !job.vs && !has_nonideal_mx(job)) {
+            const auto& only=find_species(data,resolved.species.front());
+            if(requires_absence(only,t))result.require_absent.push_back(only.name);
         }
         if(resolved.species.size()>1) {
             std::string kind;
@@ -427,6 +540,16 @@ ResolvedDosMixtures resolve_dos_mixtures(const DosJob& job,double t,const Elemen
                 const bool lookup=job.astra_overlay_database || (job.mx_catalog && &data==&job.mx_catalog->species);
                 const std::string current=lookup ?
                     bas_phase(find_species(data,name),t,t,budget) : phase_kind(name,&data==&nasa_species());
+                if((current.empty() || (name=="CaO(c)" && current=="solid")) && !allow_nonideal &&
+                   !phase_maximum_K && resolved.species.size()==group.components.size() &&
+                   oxide_group_allowed(job,group,data,active_elements,name,t,budget)) {
+                    result.phase_warning="MX"+std::to_string(group.id)+
+                        (name=="FeO(c)" ? ". Для SiO2 и FeO из оригинальной ASTRA.BAS принята указанная пользователем группа. "
+                            "NASA не подтверждает фазу FeO. У Fe.947O другой состав." :
+                            ". По заданию CaO включён в жидкий раствор с SiO2 и Al2O3. Свойства взяты из оригинальной ASTRA.BAS. "
+                            "При этой температуре NASA не подтверждает однозначно жидкую фазу чистого CaO.");
+                    continue;
+                }
                 if(current.empty())throw std::runtime_error("MX component phase state is unknown: "+name);
                 if(!kind.empty() && kind!=current) {
                     std::ostringstream message;

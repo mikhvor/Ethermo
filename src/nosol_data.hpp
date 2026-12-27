@@ -27,6 +27,8 @@ struct NoSolCarbonModel {
     double anchor_K{}, minimum_K{}, maximum_K{};
     double anchor_h_J_mol{}, anchor_s_J_mol_K{}, anchor_cp_J_mol_K{};
 };
+inline constexpr double nosol_carbon_minimum_K = 200.0;
+inline constexpr double nosol_carbon_maximum_K = 6000.0;
 struct NoSolCarbonOptions {
     bool enable_builtin_carbon_liquid{};
     // Must include the complete requested range when the optional model is used.

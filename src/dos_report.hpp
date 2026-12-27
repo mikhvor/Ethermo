@@ -67,6 +67,8 @@ struct DosPoint {
     std::optional<double> value;
     std::optional<double> value2;
     std::optional<double> value3; // ALPHA followed by two thermodynamic coordinates.
+    std::optional<double> shock_third,shock_target; // Only for varying coordinates.
+    bool shock_input_error{}; // Changing the catalog cannot repair an invalid combination.
     std::optional<ElementVector> input_elements;
     std::optional<double> oxidizer_fuel_ratio;
     std::optional<CommandOutput> output;
@@ -76,7 +78,10 @@ struct DosPoint {
     std::optional<VSResult> vs_result;
     std::optional<ShockResult> shock_result;
     bool partial_shock{};
-    bool partial_frozen_nozzle{};
+    bool partial_entropy{};
+    bool partial_nozzle{};
+    bool partial_mx{};
+    bool partial_output() const { return partial_nozzle || partial_mx; }
     std::optional<ShockVelocityResult> shock_velocity_result;
     std::shared_ptr<ShockPressureTrace> shock_pressure_trace;
     std::optional<EmpiricalMXResult> empirical_mx_result;
@@ -128,7 +133,7 @@ struct DosPoint {
 
     // The catalog can limit the report even when every point succeeded.
     bool has_full_result() const {
-        return !skipped && error.empty() && !empirical_mx_result && !condensate_tv && !partial_shock && !partial_frozen_nozzle &&
+        return !skipped && error.empty() && !empirical_mx_result && !condensate_tv && !partial_shock && !partial_entropy && !partial_output() &&
                (output || uv_result || ps_result || vs_result || shock_result);
     }
 };

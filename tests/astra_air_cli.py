@@ -703,6 +703,20 @@ def check_uv_composition_ranges(invoke, bas, data, rows, check_source):
         struct.pack_into("<f", catalog, offset(slot, 0), lo)
         struct.pack_into("<f", catalog, offset(slot, 1), hi)
     bas.write_bytes(catalog)
+    # Only NASA covers Ar at 250 K here. Keep the primary BAS error,
+    # verify the entire retry and identify the different source.
+    for pair in ("P=.1,I=-25", "V=1,S=3.92", "V=1,U=-77.0869403"):
+        source = f"<Noion>{pair},(100%Ar);"
+        initial = invoke(source)
+        assert initial["thermodynamic_data"]["local_astra_catalog_source"] == "ASTRA.BAS"
+        point, = initial["points"]
+        hint = point["temperature_hint"]
+        assert point["status"] == "error" and hint["nasa_fallback"] and hint["range_K"] == [200, 300]
+        assert any("вместо ASTRA.BAS используется NASA" in w for w in point["warnings"])
+        retry = invoke(source, "--t-min", "200", "--t-max", "300", expected=0)
+        assert retry["thermodynamic_data"]["kind"] == "NASA9_pinned"
+        kind = "tp_result" if pair.startswith("P") else "tv_result"
+        assert retry["points"][0]["result"][kind]["temperature_K"] == hint["temperature_K"]
     temperatures = {"He": 5200, "Ne": 2200, "Ar": 550}
     components = []
     for index, (gas, t) in enumerate(temperatures.items()):
@@ -1053,6 +1067,24 @@ def check_inactive_phases(invoke, bas, data, rows):
 
 def check_ion_bas_constraints(invoke, bas, data, rows):
     ionized, slots = add_ions(data, dict(rows))
+    # Only a verified BAS ion may be absent from an ordinary NASA fallback.
+    for coord in ("P=.1", "V=.1"):
+        start=f"<Ion>{coord},T=3000,9000,2000,(80%N2),(20%O2),DEL="
+        bas.write_bytes(data)
+        invoke(start+"+1*N1O2;", expected=2, error_source=b"+1*N1O2")
+        bas.write_bytes(ionized)
+        warning="DEL=+1*N1O2 пропущено при переходе на NASA"
+        series=invoke(start+"+1*N1O2,O3;")
+        assert [x["resolved"] for x in series["excluded_species"]]==["NO2+","O3"]
+        for i,point in enumerate(series["points"]):
+            assert point["status"]=="ok" and not {"O3","NO2+"}.intersection(point["candidates"]), point
+            assert any(warning in w for w in point.get("warnings", [])) == (i == 1)
+        assert len(series["points"])==3
+        assert warning in invoke(start+"+1*N1O2,O3;","--dos-output")
+        invoke(start+"+2*N1O2;",expected=2,error_source=b"+2*N1O2")
+        invoke(start+"+1*O2N;",expected=2,error_source=b"+1*O2N")
+        required=invoke(start.replace("DEL=","FIX=")+"+1*N1O2-.1;")
+        assert "FIX species is unavailable" in required["points"][1]["error"]
     # Noion must resolve the excluded ion by identity without loading it as
     # a candidate. The original, neutral-only directory requires NASA.
     neutral = "<Noion>P=.1,.2,T=1000,1500,(N0%He),(80%Ar),N0=20,50"
@@ -1246,6 +1278,101 @@ def check_ion_bas_constraints(invoke, bas, data, rows):
             assert {s["name"]: s["amount_mol"] for s in pt["result"]["species"]}["Xe2"] == 1
 
 
+def check_overlay_chamber_compositions(invoke, bas, data, rows):
+    # This file covers Ar but not Ni. Reuse an identical chamber on either
+    # side of a failed NASA fallback, including ionized, inverse and V cases.
+    for mode in ("Noion", "Ion"):
+        bas.write_bytes(add_ions(data, dict(rows))[0] if mode == "Ion" else data)
+        for axis in ("P=.2", "V=2"):
+            def run(condition, feed="(100%Ar)"):
+                return invoke(f"<{mode}<Incomp>{axis},{condition},PA=.06,{feed};\n"
+                              "Ar2,200,6000,45,5,0,0,0,0,0,-20000;\nEND")["points"]
+
+            direct = run("T=1300")[0]
+            state = direct["result"]
+            entropy = state["properties"]["entropy_J_per_K"] / 1000
+            h = state["properties"]["enthalpy_J"] / 1000
+            energy = f"I={h:.17g}" if axis.startswith("P") else f"U={h - 2*state['pressure_Pa']/1000:.17g}"
+            for condition in ("T=1300", f"S={entropy:.17g}", energy):
+                scalar = direct if condition == "T=1300" else run(condition)[0]
+                assert scalar["status"] in ("ok", "partial") and len(scalar["nozzle"]["sections"]) == 1
+                first, missing, last = run(condition, "(99%Ar),(N0%Ni),N0=0,1,0")
+                assert missing["incomp_base"] == "NASA9_pinned" and missing["status"] == "error"
+                for point in (first, last):
+                    assert point["incomp_base"] == "ASTRA.BAS" and point["status"] == scalar["status"]
+                    for key in ("candidates", "result", "nozzle"):
+                        assert point[key] == scalar[key], (mode, axis, condition, key)
+
+    # A bad Xe+ fit must switch only the Xe composition to NASA. All
+    # chambers, including the fallback, should match their scalar runs.
+    damaged, slots = add_ions(data, dict(rows))
+    struct.pack_into("<f", damaged, offset(slots["Xe+"], 3), math.nan)
+    bas.write_bytes(damaged)
+    for pair in ("P=.2,I=900", "P=.2,S=4.7", "V=2,U=600", "V=2,S=4.7"):
+        def ionized(feed):
+            return invoke(f"<Ion<Incomp>{pair},PA=.06,{feed};\n"
+                          "Ar2,200,6000,45,5,0,0,0,0,0,-20000;\nEND")["points"]
+
+        argon, = ionized("(100%Ar)")
+        xenon, = ionized("(99%Ar),(1%Xe)")
+        grid = ionized("(99%Ar),(N0%Xe),N0=0,1,0")
+        assert [p["incomp_base"] for p in grid] == ["ASTRA.BAS", "NASA9_pinned", "ASTRA.BAS"]
+        assert any("NASA" in w for w in grid[1]["warnings"])
+        for point, scalar in zip(grid, (argon, xenon, argon)):
+            assert point["status"] in ("ok", "partial") and len(point["nozzle"]["sections"]) == 1
+            for key in ("status", "candidates", "result", "nozzle"):
+                assert point[key] == scalar[key], (pair, key)
+
+
+def check_overlay_shock_compositions(invoke, bas, data, rows):
+    # Damage just one Xe fit. Verify that only the Xe composition uses
+    # NASA in the initial pressure probes and in any segmented WS search.
+    for mode in ("Noion", "Ion"):
+        damaged, slots = add_ions(data, dict(rows))
+        slot = slots["Xe+"] if mode == "Ion" else rows["Xe"][0][0]
+        struct.pack_into("<f", damaged, offset(slot, 3), math.nan)
+        bas.write_bytes(damaged)
+        for target, flags in (("PS=.3", ()), ("WS=500", ()),
+                              ("WS=500", ("--t-min", "1000", "--t-max", "5000"))):
+            def run(feed):
+                return invoke(f"<{mode}<Shock<Incomp>P=.1,I=600,V=2.5,{target},{feed};\n"
+                              "Ar2,200,6000,45,5,0,0,0,0,0,-20000;\nEND", *flags)["points"]
+
+            argon, = run("(100%Ar)")
+            xenon, = run("(99%Ar),(1%Xe)")
+            grid = run("(99%Ar),(N0%Xe),N0=0,1,0")
+            assert [p["incomp_base"] for p in grid] == ["ASTRA.BAS", "NASA9_pinned", "ASTRA.BAS"]
+            assert any("NASA" in w for w in grid[1]["warnings"])
+            for point, scalar in zip(grid, (argon, xenon, argon)):
+                assert point["status"] in ("ok", "partial") and point["result"]["tp_result"]
+                for key in ("status", "candidates", "result", "shock_segment_search", "thermodynamic_data"):
+                    assert point.get(key) == scalar.get(key), (mode, target, flags, key)
+
+    # FIX consumes every Ne atom. Neither the wider Ne2 table nor the
+    # electron fit may extend the pressure search past the data for Ne.
+    # A bad Ar fit in a different composition must not change this result.
+    for mode in ("Ion", "Noion"):
+        for target in ("PS=.3", "WS=500"):
+            def fixed(feed):
+                return invoke(f"<{mode}<Shock<Incomp>P=.1,I=2200,V=2.5,{target},{feed},"
+                              "FIX=Ne-49.55475056616302;\nNe2,200,6000,45,5,0,0,0,0,0,-20000;\nEND")["points"]
+
+            bas.write_bytes(add_ions(data, dict(rows))[0])
+            solo, = fixed("(100%Ne)")
+            assert solo["incomp_base"] == "ASTRA.BAS" and solo["status"] == "ok"
+            state = solo["result"]["tp_result"]
+            close(state["temperature_K"], 1433.167873 if target == "PS=.3" else 1597.797964)
+            assert not solo["candidates"] and [s["name"] for s in state["species"]] == ["Ne"]
+            assert state["species"][0]["amount_mol"] == 49.55475056616302
+            damaged = bytearray(bas.read_bytes())
+            struct.pack_into("<f", damaged, offset(rows["Ar"][0][0], 3), math.nan)
+            bas.write_bytes(damaged)
+            first, bad, last = fixed("(N0%Ne),(N1%Ar),N0=100,0,100,N1=0,100,0")
+            assert bad["status"] == "error" and "FIX" in bad["error"]
+            for point in (first, last):
+                assert point["incomp_base"] == "ASTRA.BAS" and point["result"] == solo["result"]
+
+
 def check_partial_bas_compositions(invoke, bas, data, rows):
     bas.write_bytes(add_ions(data, dict(rows))[0])
     mix = "(N0%Xe),(N1%Ar),N0=0,50,0,50,N1=0,50,0,50"
@@ -1357,6 +1484,21 @@ def check_mx_carbon_join(invoke, bas, data, rows):
             same_state(point["result"], expected["result"])
             solution = [s["name"] for s in point["result"]["species"] if s.get("solution_group") == "MX2"]
             assert solution == ["C(gr)" if nasa else "C(c)"]
+        # A BAS-only name pins the manual list to BAS even if the
+        # automatic calculation could use NASA for one temperature.
+        manual = ("--candidates", ",".join(cold["candidates"]))
+        assert "C(c)" in cold["candidates"]
+        replay = invoke(job.format("1200,2000,1200"), *manual)
+        assert replay["thermodynamic_data"]["kind"] == "local_astra_bas_unverified"
+        first, gap, last = replay["points"]
+        assert gap["status"] == "error" and "result" not in gap and "ASTRA.BAS" in gap["error"]
+        for point in (first, last):
+            assert point["candidates"] == cold["candidates"]
+            same_state(point["result"], cold["result"])
+        builtin = invoke(job.format("1200"), "--candidates", ",".join(hot["candidates"]), expected=0)
+        assert builtin["thermodynamic_data"]["kind"] == "NASA9_pinned"
+        assert "C(gr)" in builtin["points"][0]["candidates"]
+        invoke(job.format("1200"), "--candidates", manual[1]+",C(gr)", expected=2, error_source=b"C(gr)")
 
     # Only the carbon condensate changes polynomial at 1200 K. The BAS
     # row below the join owns the endpoint, even for an active MX group.
@@ -1417,6 +1559,53 @@ def check_mx_carbon_join(invoke, bas, data, rows):
                         "--t-min", lower, "--t-max", upper)
         assert narrow["points"][0]["result"]["tp_result"]["temperature_K"] == 1200
     bas.write_bytes(data)
+
+
+def check_cold_overlay(invoke, text):
+    # Outside the replacement the original BAS gas must match a plain
+    # run. Repeating the cold point catches mutation of the next fit.
+    he = "He,300,6000,45,5,0,0,0,0,0,1000;\n"
+    jobs = [f"<Noion>{axis},T=250,300,250,[He]=N0,[Ar]=1,N0=1,0,2;" for axis in ("P=.1", "V=1")]
+    controls = [invoke(job)["points"] for job in jobs]
+    text.write_text(he+"END", encoding="ascii")
+    for job, reference in zip(jobs, controls, strict=True):
+        inline = job.replace("<Noion>", "<Noion<Incomp>") + he + "END"
+        for source in (job, inline):
+            points = invoke(source)["points"]
+            assert len(points) == 9
+            for i, (p, ref) in enumerate(zip(points, reference, strict=True)):
+                assert p["status"] == "ok" and p["candidates"] == ref["candidates"]
+                if "He" in p["candidates"] or source == inline:
+                    assert p["incomp_base"] == "ASTRA.BAS"
+                if i % 3 == 1 and "He" in p["candidates"]:
+                    assert p["result"]["properties"]["enthalpy_J"] != ref["result"]["properties"]["enthalpy_J"]
+                else:
+                    same_state(p["result"], ref["result"])
+                extended = [w for w in p.get("warnings", []) if "экстраполяция ниже" in w]
+                assert len(extended) == (0 if i % 3 == 1 else len(p["candidates"]))
+
+        single = inline.replace("250,300,250,[He]=N0,[Ar]=1,N0=1,0,2", "250,[He]=1,[Ar]=1")
+        point, = invoke(single, "--candidates", "Ar,He")["points"]
+        assert point["incomp_base"] == "ASTRA.BAS"
+        same_state(point["result"], reference[0]["result"])
+        active, = invoke(single.replace("He,300,", "He,200,"))["points"]
+        assert active["incomp_base"] == "ASTRA.BAS"
+        extended, = [w for w in active["warnings"] if "экстраполяция ниже" in w]
+        assert "Ar" in extended and "He" not in extended
+        assert active["result"]["properties"]["enthalpy_J"] != point["result"]["properties"]["enthalpy_J"]
+
+        fixed = single.replace("[He]=1,[Ar]=1", "(3.9948%Ar),(96.0052%He),FIX=Ar-1")
+        point, = invoke(fixed)["points"]
+        assert point["incomp_base"] == "ASTRA.BAS"
+        assert {a["name"]: a["amount_mol"] for a in point["result"]["species"]}["Ar"] == 1
+        assert len([w for w in point["warnings"] if "экстраполяция ниже" in w]) == 2
+
+        for unsupported_job in (single.replace("[Ar]", "[Xe]"), single.replace("[Ar]", "[N]"),
+                                single.replace("<Noion", "<NoSol<Noion")):
+            unsupported, valid = invoke(unsupported_job.replace("T=250,", "T=250,300,"))["points"]
+            assert unsupported["status"] == "error" and valid["status"] == "ok"
+            assert unsupported["incomp_base"] == "NASA9_pinned"
+            assert not any("экстраполяция ниже" in w for w in unsupported["warnings"])
 
 
 def check_install(long_path=False):
@@ -1510,6 +1699,8 @@ def check_install(long_path=False):
             check_bas_constraints(invoke, bas, data, rows, check_source)
             check_inactive_phases(invoke, bas, data, rows)
             check_ion_bas_constraints(invoke, bas, data, rows)
+            check_overlay_chamber_compositions(invoke, bas, data, rows)
+            check_overlay_shock_compositions(invoke, bas, data, rows)
             check_partial_bas_compositions(invoke, bas, data, rows)
             check_bas_grids(invoke, bas, data, rows)
         bas.write_bytes(data)
@@ -1826,6 +2017,7 @@ def check_install(long_path=False):
         # Installed and inline additions share the same base. Only the TXT
         # variant carries a separate file hash for the user's replacement.
         text.parent.mkdir()
+        check_cold_overlay(invoke, text)
         row = "N2,300,6000,50,12,0,0,0,0,0,7000;"
         text.write_text(row + "\nEND", encoding="ascii")
         nitrogen = manual_source.replace("<Noion>", "<Noion<Incomp>") + row
@@ -1868,8 +2060,10 @@ def check_install(long_path=False):
         # A partial catalog can use slots reserved for control words in
         # the full layout. He is in such a slot here and must still match.
         inactive = invoke(manual_source.replace(";", ",DEL=He;"))
-        assert inactive["thermodynamic_data"]["local_astra_catalog_source"] == "ASTRA.BAS"
+        assert inactive["thermodynamic_data"]["local_astra_catalog_source"] == "data/astra-incomp.txt"
         assert inactive["excluded_species"] == [{"input": "He", "resolved": "He"}]
+        assert inactive["points"][0]["incomp_base"] == "ASTRA.BAS"
+        assert inactive["points"][0]["result"] == supplied["points"][0]["result"]
         bas.write_bytes(add_ions(data, dict(rows))[0])
         helium = invoke("<Ion>P=.1,T=3000,[He]=1,DEL=He;")
         assert helium["thermodynamic_data"]["local_astra_catalog_source"] == "ASTRA.BAS"
@@ -1971,6 +2165,33 @@ def check_install(long_path=False):
                             expected["incomp_base"] == "NASA9_pinned")
                 assert sum("DEL=Ar99" in w for w in mixed["warnings"]) == int("Ar99" in names)
         assert text.read_bytes() == original_text
+        bas.write_bytes(add_ions(data, dict(rows))[0])
+        # A DEL which does not name any text-only gas must still use all
+        # surviving rows. Noion already suppresses charged species.
+        for axis in ("P=.1", "V=1"):
+            header = f"<Noion>{axis},T=1000,1500,[He]=1,[Ar]=1,[Xe]=1,"
+            for excluded in ("", "Xe2", "Ar2,Xe2"):
+                inline_header = header.replace("<Noion>", "<Noion<Incomp>")
+                reference = invoke(inline_header + ("DEL="+excluded if excluded else "") +
+                                   ";\n" + original_text.decode("ascii"))
+                for ion in ("", "+1*Ar", "+2*Ar"):
+                    names = ",".join(s for s in (excluded, ion) if s)
+                    if not names:
+                        continue
+                    mixed = invoke(header + "DEL=" + names + ";")
+                    assert mixed["thermodynamic_data"]["local_astra_catalog_source"] == "data/astra-incomp.txt"
+                    assert len(mixed["points"]) == len(reference["points"]) == 2
+                    for point, expected in zip(mixed["points"], reference["points"]):
+                        assert point["incomp_base"] == expected["incomp_base"]
+                        assert point["candidates"] == expected["candidates"]
+                        same_state(point["result"], expected["result"])
+            for name in ("K2", "e-"):
+                forced = invoke(header + f"DEL=Ar2,{name};")
+                for point in forced["points"]:
+                    assert point["incomp_base"] == "NASA9_pinned"
+                    assert "Ar2" not in point["candidates"] and "He" in point["candidates"]
+        assert text.read_bytes() == original_text
+        bas.write_bytes(data)
         # At 250 K the ordinary BAS path extends the monatomic fits. A
         # mixed DEL must not route a composition without He through NASA.
         cold_he = he.replace("He,300,", "He,200,")

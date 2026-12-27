@@ -274,6 +274,42 @@ void check_private_table_fields() {
           full.astra_user_species->size()==128,"automatic electron displaced a private row");
     rejects([&]{parse_dos(argon+"-1*Ar"+fields+"ЭЛ.ГAЗ"+fields+"ENDEND");},"положительный");
 }
+void check_padded_condensed_intervals() {
+    const std::string low=",300,1000,60,7,0,0,0,0,0,0;";
+    const std::string high=",1000,1200,60,8,0,0,0,0,0,0;";
+    for (bool overlay : {false,true}) {
+        const std::string mode=overlay ? "<Noion<Incomp>" : "<Noion<Inbibl>";
+        const auto head=mode+"P=.1,T=1000,[C]=1;C,300,1200,40,5,0,0,0,0,0,0;";
+        const auto end=overlay ? "END" : "ENDEND";
+        for (const std::string alias : {"K*C01","K*C001"}) {
+            for (bool reverse : {false,true}) {
+                const auto phases=reverse ? alias+high+"K*C"+low : "K*C"+low+alias+high;
+                const auto job=parse_dos(head+phases+end);
+                const auto& rows=*job.astra_user_species;
+                const auto groups=group_astra_records(rows,overlay);
+                check(groups.size()==2 && groups[0].rows.size()==1 && groups[1].rows.size()==2 &&
+                      groups[1].name==rows[1].name && !groups[1].original,
+                      "padded carbon intervals must share one phase separate from the gas");
+                const auto inverse=astra_inverse_species(rows,groups[1],overlay,300,1200);
+                const auto probe=[&](double t,unsigned expected) {
+                    const auto direct=select_astra_records(rows,t,overlay);
+                    const auto* fit=thermo_interval_at(inverse,t);
+                    check(direct.at(1).active_row==expected && fit && fit->astra_row==expected,
+                          "wrong padded condensate interval in direct or inverse calculation");
+                };
+                probe(900,reverse ? 2 : 1);
+                probe(1000,2); // The last source row wins at a common condensate endpoint.
+                probe(1100,reverse ? 1 : 2);
+            }
+            rejects([&]{parse_dos(head+"K*C"+low+alias+low+end);},"duplicate");
+        }
+        const auto compounds=parse_astra_thermo_records("K*CoC1O"+low+"K*Co01C01O01"+high+
+                                                        "K*C01O01Co"+high+"K*CoC02O"+high+"ENDEND");
+        const auto groups=group_astra_records(compounds,overlay);
+        check(groups.size()==3 && groups.front().rows==std::vector<std::size_t>{0,1},
+              "padded condensates must retain element order and atom counts");
+    }
+}
 void check_private_condensed_intervals() {
     struct Probe { double t; unsigned row; };
     const auto below=[](double t){return std::nextafter(t,0.);};
@@ -656,6 +692,7 @@ int main(){try{
  check_catalog_directives();
  check_constraint_formula_order();
  check_private_table_fields();
+ check_padded_condensed_intervals();
  check_private_condensed_intervals();
  check_condensed_entropy();
  check_series_api();
@@ -904,7 +941,7 @@ int main(){try{
   const auto charged=parse_dos("<Ion<Inbibl>P=.1,T=1000,[Ar]=1;Ar"+first+"+1*Ar"+first+"+1*Ar01"+next+"ENDEND");
   const auto groups=group_astra_records(*charged.astra_user_species,false);
   check(groups.size()==2 && groups[1].rows.size()==2,"gas aliases lost charge distinction");
-  rejects([&]{parse_dos("<Noion<Inbibl>P=.1,T=1000,[Ar]=1;K*Ar"+first+"K*Ar01"+next+"ENDEND");},"duplicate");
+  rejects([&]{parse_dos("<Noion<Inbibl>P=.1,T=1000,[Ar]=1;K*Ar"+first+"K*Ar01"+tie+"ENDEND");},"duplicate");
  }
  auto oversized=*multi.astra_user_species;
  while(oversized.size()<129)oversized.push_back(oversized.front());

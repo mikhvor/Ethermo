@@ -95,6 +95,30 @@ static IdealTPResult solve_volume(const IdealTVRequest& r,const std::vector<Spec
         (((active_count==2 || active_count==3) &&
           std::any_of(r.condensed_groups.begin(),r.condensed_groups.end(),[](const auto& g){return g.size()==2;})) ||
          (binary_only && retry && active_count>3));
+    const bool ternary_volume=!fixed && active_count==4 && solutions==1 && members==3 && r.condensed_groups.size()>=2;
+    const auto refine_ternary=[&](const Result& seed) {
+        auto state=ionized ? detail::retry_ion_ideal_tv(q,data,r.volume_m3,seed) :
+                             detail::retry_ideal_tv(q,data,r.volume_m3,seed);
+        const double volume=state.result.properties.ideal_gas_volume_m3;
+        return finish({std::log(state.result.pressure_Pa),std::log(volume)-std::log(r.volume_m3),std::move(state)});
+    };
+    // The first pressure inversion failed. A ternary solution and a
+    // pure condensate may leave almost no gas at the first pressure.
+    // Find a vapor-rich starting state on the same pressure grid, then
+    // solve again at fixed V. No pressure sample is a substitute for it.
+    if(retry && ternary_volume) {
+        q.pressure_Pa=standard_pressure;
+        for(unsigned i=0;i<16;++i,q.pressure_Pa*=.5) {
+            checkpoint();
+            try {
+                const auto seed=ionized ? solve_ion_ideal_tp(q,data) : solve_ideal_tp(q,data);
+                if(seed.result.properties.ideal_gas_volume_m3<r.volume_m3)continue;
+                return refine_ternary(seed.result);
+            } catch(const std::runtime_error&) {
+                checkpoint();
+            }
+        }
+    }
     if(paired_volume || binary_volume) {
         q.pressure_Pa=standard_pressure;
         try {
@@ -108,6 +132,15 @@ static IdealTPResult solve_volume(const IdealTVRequest& r,const std::vector<Spec
             checkpoint();
         }
     }
+    // With a third element in the feed a binary solution may need a
+    // pressure search at every activity probe. Only interpolate within
+    // a bracket in which both endpoints still contain the solution.
+    const bool interpolate_binary=binary_only && active_count==3 && !ionized && !retry && !reuse_pressure && !r.pinned_feed;
+    const auto has_binary=[&](const Probe& p) {
+        const auto& a=p.state.result.amounts;
+        const auto g=r.gas_species.size();
+        return a.size()==g+2 && a[g].moles>0 && a[g+1].moles>0;
+    };
     auto first=probe(std::log(standard_pressure));
     if(std::abs(first.residual)<=tolerance)return finish(std::move(first));
     Probe lo=first,hi=first;bool bracketed=false;
@@ -139,12 +172,21 @@ static IdealTPResult solve_volume(const IdealTVRequest& r,const std::vector<Spec
                     checkpoint();
                 }
             }
+            if(ternary_volume) {
+                // Both endpoints are verified. Test the fixed-volume
+                // equations before giving up at adjacent log pressures.
+                for(const auto* edge:{&lo,&hi})try {
+                    return refine_ternary(edge->state.result);
+                } catch(const std::runtime_error&) {checkpoint();}
+            }
             throw MXPressureResolutionError();
         }
         // With prescribed ions or two solutions a TP probe can require several active-set
         // starts. Interpolate the log-volume residual inside its bracket
         // and bisect regularly to guarantee progress even near saturation.
-        if((fixed || reuse_pressure) && i%3!=2 && std::isfinite(hi.residual)) {
+        const double midpoint=mid;
+        const bool same_binary=interpolate_binary && has_binary(lo) && has_binary(hi);
+        if((fixed || reuse_pressure || same_binary) && i%3!=2 && std::isfinite(hi.residual)) {
             const double weight=lo.residual/(lo.residual-hi.residual);
             const double guess=lo.logp+weight*(hi.logp-lo.logp);
             if(guess>lo.logp && guess<hi.logp)mid=guess;
@@ -154,6 +196,13 @@ static IdealTPResult solve_volume(const IdealTVRequest& r,const std::vector<Spec
         // Move the trial into either half of the same bracket. Never
         // use an unresolved state for a residual or as the final result.
         const auto refine=[&]() -> Probe {
+            if(same_binary && mid!=midpoint) {
+                try {return probe(mid);}
+                catch(const PhaseRefinementError&) {
+                    checkpoint();
+                    return probe(midpoint);
+                }
+            }
             try {return probe(mid);}
             catch(const MXPhaseIndeterminate&) {
                 if(!fixed && !molecular)throw;

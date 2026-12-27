@@ -26,6 +26,8 @@ struct SegmentAttempt {
     std::optional<UVResult> uv;
     std::optional<PSResult> ps;
     std::optional<VSResult> vs;
+    bool decreasing_entropy{};
+    std::optional<InverseEndpointValues> unmatched_endpoints;
 };
 struct SegmentBoundaryAttempt {
     SegmentAttemptStatus status{SegmentAttemptStatus::unverified};

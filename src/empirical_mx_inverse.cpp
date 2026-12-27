@@ -88,14 +88,17 @@ EmpiricalMXInverseResult solve_empirical_mx_inverse(const EmpiricalMXInverseRequ
             if(std::abs(a.residual)>tolerance*a.scale && ((a.residual<0)!=(x.residual<0)))brackets.push_back({i-1,i});}}
     if(brackets.empty())throw std::runtime_error("Empirical inverse found no usable sampled bracket");
     if(brackets.size()!=1)throw std::runtime_error("Empirical inverse found multiple sampled brackets");
-    auto a=*trials[brackets[0][0]],b=*trials[brackets[0][1]];double left=a.state.temperature_K,right=b.state.temperature_K;
-    Trial result=a;unsigned iterations=0;
-    if(left!=right){for(unsigned i=1;i<=80;++i){check();const double t=left+(right-left)/2;
+    const auto& first=*trials[brackets[0][0]];
+    double left=first.state.temperature_K,right=trials[brackets[0][1]]->state.temperature_K;
+    Trial result=first;unsigned iterations=0;
+    for(unsigned i=1;left!=right && i<=80;++i){
+        check();const double t=left+(right-left)/2;
         if(t==left||t==right)throw std::runtime_error("Empirical inverse bracket exhausted");
         ++trace.refinement_count;auto p=probe(t,trace.refinement,9);if(!p)throw std::runtime_error("Empirical inverse encountered unavailable state inside bracket");
-        if(p->active!=a.active)throw std::runtime_error("Empirical inverse active phases changed inside bracket");
+        if(p->active!=first.active)throw std::runtime_error("Empirical inverse active phases changed inside bracket");
         result=std::move(*p);iterations=i;if(std::abs(result.residual)<=tolerance*result.scale)break;
-        if((a.residual<0)==(result.residual<0)){left=t;a=result;}else{right=t;b=result;}}
+        // Refinement preserves the sign at each endpoint and the active phases.
+        if((first.residual<0)==(result.residual<0))left=t;else right=t;
     }
     if(!std::isfinite(result.residual)||std::abs(result.residual)>tolerance*result.scale)
         throw std::runtime_error("Empirical inverse residual verification failed");

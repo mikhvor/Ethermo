@@ -27,8 +27,30 @@ void check_ionized_overlay() {
  }
  check(found==1,"lost or duplicated He/H/O Incomp WS root");
 }
+void check_first_compression_interval() {
+ // PS=.3 gives this velocity for K. Rounding (u/v)*u instead of
+ // (u*u)/v puts the first sample exactly on the rejected boundary.
+ const auto job=parse_dos("<Noion<Shock>P=.1,I=1000,V=2.5,WS=706.44223211262533,(100%K),FIX=K-.1,DEL=K2;");
+ DosOptions options;options.shock_temperature_auto=true;
+ const auto report=execute_dos(job,options,nasa_species());
+ const auto& point=report.points.at(0);
+ check(point.partial_shock && point.shock_result && point.shock_velocity_result,"WS lost first pressure interval");
+ const auto& solution=*point.shock_velocity_result;
+ const double u=solution.target_velocity_jump_m_s;
+ const double lower=100000+u*u/2.5;
+ check(solution.scanned_pressure_range_Pa &&
+       solution.scanned_pressure_range_Pa->front()>lower &&
+       solution.requested_pressure_bracket_Pa.front()==solution.scanned_pressure_range_Pa->front(),
+       "first WS bracket must start strictly above the compression bound");
+ const auto& state=*point.shock_result;
+ check(std::abs(state.tp_result.pressure_Pa-300000)<.1 &&
+       std::abs(state.tp_result.temperature_K-1694.70848)<.001 &&
+       std::abs(state.particle_velocity_jump_m_s-u)<.0001 &&
+       std::abs(state.hugoniot_residual_J_kg)<.01,"WS did not recover the PS state");
+}
 int main(){try{
  check_ionized_overlay();
+ check_first_compression_interval();
  Interval i{200,2000,{}};i.coefficients[2]=2.5;Species h{"H",{0,1,0,0},false,{i},false,0,"analytic"};std::vector<Species>d{h};ElementVector e{};e[1]=1;const double mol=1/(*element_basis_kg(e));e[1]=mol;
  const double p=100000,T=300,v=mol*gas_constant*T/p,I=2.5*mol*gas_constant*T,du=std::sqrt(100000*v/3);
  ShockRequest q{p,I,v,0,300,600,e,{"H"},false};ShockVelocityRequest r{q,du,150000,260000};auto x=solve_shock_velocity(r,d);

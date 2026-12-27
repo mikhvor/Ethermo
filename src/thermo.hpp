@@ -36,8 +36,19 @@ struct TPSingularError : PhaseRefinementError { using PhaseRefinementError::Phas
 // the normal floating point range. Do not substitute zero for that species.
 struct GasFractionUnderflow : std::runtime_error { using std::runtime_error::runtime_error; };
 
+// Preserve the two verified values when a bracket misses its target.
+// A trimmed bracket can have different endpoints from the original one.
+struct InverseEndpointValues {
+    double lower_K,upper_K,lower_SI,upper_SI;
+};
+struct InverseBracketError : std::runtime_error {
+    using std::runtime_error::runtime_error;
+    std::optional<InverseEndpointValues> endpoints;
+    InverseBracketError(const char* message,InverseEndpointValues values)
+        : std::runtime_error(message),endpoints(values) {}
+};
 // Only a verified target miss permits trying another temperature segment.
-struct InverseRootNotBracketed : std::runtime_error { using std::runtime_error::runtime_error; };
+struct InverseRootNotBracketed : InverseBracketError { using InverseBracketError::InverseBracketError; };
 struct HPEnthalpyBelowRange final : InverseRootNotBracketed { using InverseRootNotBracketed::InverseRootNotBracketed; };
 enum class InverseDomain { interval, table_node };
 constexpr bool valid_inverse_domain(InverseDomain domain, double lo, double hi) {
@@ -85,6 +96,9 @@ struct Properties {
 };
 
 const std::vector<Species>& nasa_species();
+// The two additional neutral gases are opt-in only for DOS DEL=N2.
+const std::vector<Species>& nasa_species_with_del_n2();
+bool is_nasa_catalog(const std::vector<Species>&);
 const Species& find_species(const std::vector<Species>& data, const std::string& name);
 // Prepared ASTRA fits retain their endpoint selection. NASA9 uses the last match.
 const Interval* thermo_interval_at(const Species&, double temperature_K);
@@ -121,6 +135,9 @@ struct Amount {
     unsigned solution_group{}; // 0 for gases or pure phases; 1/2 for DOS MX1/MX2.
     bool trace{}; // A positive amount below the numeric range, distinct from an absent species.
     double log_trace_moles{}; // Natural log for independent charge checks when all carriers are traces.
+    // G/(RT) minus the element potentials for an inactive, free condensate.
+    // Only available when the equilibrium solver checked this inequality.
+    std::optional<double> inactive_phase_margin_rt{};
 };
 
 // Extensive properties for the requested amounts; volume excludes condensed phases.
@@ -229,6 +246,13 @@ struct UVResult {
     std::vector<std::string> warnings;
 };
 UVResult solve_uv(const UVRequest& request,const std::vector<Species>& data);
+// Share the gas-volume approximation across segments, including a verified
+// miss on a colder interval before the selected gas-only root.
+struct UVVolumeProbes {
+    bool condensed{};
+    void report(UVResult&) const;
+};
+UVResult solve_uv_segment(const UVRequest&,const std::vector<Species>&,InverseDomain,UVVolumeProbes* probes=nullptr);
 // Test seam for independently controlled TV results and iteration caps.
 UVResult solve_uv_with_evaluator(const UVRequest& request,const std::vector<Species>& data,
                                  const std::function<Result(double)>& evaluator,unsigned max_iterations);

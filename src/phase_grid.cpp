@@ -30,7 +30,7 @@ void component(const ElementVector& b) {
 }
 }
 ThermodynamicDataProvenance thermodynamic_data_provenance(const std::vector<Species>& data) {
-    if (&data == &nasa_species()) {
+    if (is_nasa_catalog(data)) {
         return {"NASA9_pinned", "2f79a647e85737742fb08a127da00d1ea1d069da",
             "fa7746572952d74e249e818a82a35c113829742fb421a308e167185528884363", standard_pressure};
     }

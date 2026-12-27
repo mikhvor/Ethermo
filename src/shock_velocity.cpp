@@ -1,4 +1,5 @@
 #include "shock_velocity.hpp"
+#include "flow_fixed.hpp"
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -91,13 +92,13 @@ ShockVelocityResult calculate_auto(const ShockRequest& input,double jump,const s
  const auto* budget=input.budget?input.budget:&local;budget->checkpoint();
  if(!std::isfinite(jump)||jump<=0||!std::isfinite(input.initial_pressure_Pa)||input.initial_pressure_Pa<=0||
     !std::isfinite(input.initial_volume_m3_kg)||input.initial_volume_m3_kg<=0||
-    !std::isfinite(input.maximum_K)||input.maximum_K<=0||input.candidates.empty())
+    !std::isfinite(input.maximum_K)||input.maximum_K<=0||(input.candidates.empty() && input.fixed_species.empty()))
   throw std::runtime_error("Invalid automatic shock input");
  double inventory=0;
  for(double b:input.element_moles){budget->checkpoint();if(!std::isfinite(b)||b<0)throw std::runtime_error("Invalid shock inventory");inventory+=b;}
  if(!std::isfinite(inventory)||inventory<=0)throw std::runtime_error("Shock inventory is unrepresentable");
  double minimum_atoms=std::numeric_limits<double>::infinity(),max_positive_charge=0;std::set<std::string> seen;
- for(const auto& name:input.candidates){
+ for(const auto& name:detail::flow_products(input.candidates,input.fixed_species,data)){
   budget->checkpoint();if(!seen.insert(name).second)throw std::runtime_error("Duplicate shock candidate");
   const auto& s=find_species(data,name);
   if(s.condensed) {
@@ -118,7 +119,9 @@ ShockVelocityResult calculate_auto(const ShockRequest& input,double jump,const s
  // solve_shock_ps. Electron count cannot exceed total positive charge.
  const double nmax=(inventory/minimum_atoms)*(1+max_positive_charge)*(1+1e-8);
  const double q=(nmax*gas_constant*input.maximum_K)/input.initial_volume_m3_kg;
- const double d=(jump/input.initial_volume_m3_kg)*jump;
+ // Use the same operation order as the pressure bracket check in
+ // calculate_manual. A one-ULP difference can cancel nextafter below.
+ const double d=(jump*jump)/input.initial_volume_m3_kg;
  const double p=input.initial_pressure_Pa,scale=std::max({p,q,d});
  if(!std::isfinite(nmax)||nmax<=0||!std::isfinite(q)||q<=0||!std::isfinite(d)||d<=0||!std::isfinite(scale)||scale<=0)
   throw std::runtime_error("Automatic shock pressure bound is unrepresentable");

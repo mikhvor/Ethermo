@@ -65,8 +65,45 @@ void phase_diagnostics(const std::vector<Species>& data) {
  check(missing_mx_overlay_component(job,job.elements,2400,nullptr).find("Fe.947O")!=std::string::npos,
        "Incomp lost the FeO phase diagnostic");
  base->rows.clear();
- const auto missing=missing_mx_overlay_component(job,job.elements,2400,nullptr);
- check(!missing.empty() && missing.find("Fe.947O")==std::string::npos,"missing BAS entry reported as missing NASA phase");
+ job.mx_catalog.reset();
+ check(missing_mx_overlay_component(job,job.elements,2400,nullptr).empty(),
+       "Fe.947O or gaseous FeO mistaken for an available FeO condensate");
+ auto sodium=parse_dos("<Noion>P=.1,T=900,[Na]=1,MX1=K*Na;");
+ sodium.mx_catalog=catalog;
+ sodium.incomp_base=base;
+ sodium.astra_user_species=job.astra_user_species;
+ const auto missing=missing_mx_overlay_component(sodium,sodium.elements,900,nullptr);
+ check(missing.find("K*Na")!=std::string::npos && missing.find("Fe.947O")==std::string::npos &&
+       !mx_catalog_gap(sodium,{},{{sodium.elements},{}},nullptr,900.).empty(),
+       "missing BAS component did not request the available NASA condensate");
+ // A known component outside its interval is not absent from both catalogs.
+ oxide.intervals={oxide.intervals.back()};
+ oxide.intervals.front().minimum_K=2500;
+ base->rows.push_back(oxide);
+ check(!missing_mx_overlay_component(job,job.elements,900,nullptr).empty(),
+       "inactive FeO row mistaken for a missing component");
+}
+void remaining_alkali(const std::vector<Species>& data) {
+ auto catalog=std::make_shared<DosMxCatalog>();
+ for(const std::string metal:{"K","Na"}) {
+  auto row=find_species(data,metal);
+  row.name=metal+"(c)";
+  row.condensed=true;
+  catalog->species.push_back(row);
+ }
+ const std::string start="<Noion>P=.1,T=2250,[K]=1,[Ar]=1,";
+ for(const auto& end:{"MX1=K*K,K*Na;","[Na]=1,MX1=K*Na,K*K,DEL=K*Na;","MX1=K*Ar2,K*K;"}) {
+  auto job=parse_dos(start+end);
+  job.mx_catalog=catalog;
+  check(mx_catalog_gap(job,{},{{job.elements},{}},nullptr,2250.).empty(),"inactive Na blocked a pure K stability check");
+  const auto resolved=resolve_dos_mixtures(job,2250,job.elements,{"K(c)"},catalog->species);
+  check(resolved.mixtures.size()==1 && resolved.mixtures.front().species==std::vector<std::string>{"K(c)"} &&
+        resolved.require_absent==resolved.mixtures.front().species,"K accepted without requiring zero condensate");
+ }
+ auto mixed=parse_dos(start+"[Na]=1,MX1=K*K,K*Na;");
+ mixed.mx_catalog=catalog;
+ check(!mx_catalog_gap(mixed,{},{{mixed.elements},{}},nullptr,2250.).empty(),
+       "unknown K phase allowed in a two-component solution");
 }
 void ordered_components() {
  const std::string source="<Noion<Incomp>P=.1,T=900,[C]=1,[S]=2,[Cs]=2,MX1=K*Cs02C01S02";
@@ -95,6 +132,7 @@ void run(){
  const auto& data=nasa_species();
  zirconium_phases(data);
  phase_diagnostics(data);
+ remaining_alkali(data);
  const auto job=parse_dos("<Noion>P=.1,T=1300,[Na]=1,[K]=1,MX1=k*Na,k*K;");
  const auto r=resolve_dos_mixtures(job,1300,job.elements,{"Na","K","Na(L)","K(L)","KNa"},data);
  check(r.mixtures.size()==1 && r.mixtures[0].species==std::vector<std::string>{"Na(L)","K(L)"},"liquid resolution failed");

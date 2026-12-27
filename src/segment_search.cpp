@@ -156,7 +156,9 @@ void plan_point(SegmentPointPlan& out,double lo,double hi,const std::vector<Spec
             throw std::runtime_error("Invalid segment point coordinates");
     }
     out.remaining_moles=point.element_moles;
-    for(double n:out.remaining_moles)if(!std::isfinite(n)||n<0 || (n>0 && n<1e-12))throw std::runtime_error("Invalid segment element inventory");
+    // Apply the free-element floor after subtracting FIX, as in the solver.
+    for(double n:out.remaining_moles)if(!std::isfinite(n) || n<0 || (point.fixed_species.empty() && n>0 && n<1e-12))
+        throw std::runtime_error("Invalid segment element inventory");
     std::set<std::string> excluded;
     std::map<std::string,std::size_t> fixed_indices;
     for(const auto& name:point.excluded_species) {

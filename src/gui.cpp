@@ -549,14 +549,17 @@ void calculate_state(HWND window) {
         if(!direct_temperature && !auto_range) {
             opts.t_min=field_number(window,state_min_id); opts.t_max=field_number(window,state_max_id);
             if(opts.t_min<=0 || opts.t_min>=opts.t_max) throw std::runtime_error("Неверные границы температуры");
-            opts.temperature_bounds_explicit=state_temperature_bounds_edited;
+            // An unchecked WS auto-range uses both visible limits, even
+            // when the user kept 1000..4000 K. Otherwise an installed
+            // catalog could be skipped until a limit was edited.
+            opts.temperature_bounds_explicit=state_temperature_bounds_edited || (job.shock && job.shock_velocity_m_s);
         }
         opts.shock_temperature_auto=auto_range && job.shock && bool(job.shock_velocity_m_s);
         opts.uv_temperature_auto=auto_range && job.uv && !job.shock;
-        const bool manual_overlay=opts.uv_temperature_auto && job.astra_overlay_database && job.mixtures.empty();
+        const bool manual_table=opts.uv_temperature_auto && (job.astra_overlay_database || job.astra_user_database) && job.mixtures.empty();
         if(auto_range && ((!opts.shock_temperature_auto && !opts.uv_temperature_auto) ||
-                          (!opts.candidates.empty() && !manual_overlay)))
-            throw std::runtime_error("Автодиапазон доступен для Shock с WS либо V,U. Ручной список продуктов разрешён только для V,U с Incomp END без MX.");
+                          (!opts.candidates.empty() && !manual_table)))
+            throw std::runtime_error("Автодиапазон доступен для Shock с WS либо V,U. Ручной список продуктов разрешён только для V,U с Inbibl или Incomp без MX.");
         if(document.from_report) job.warnings.push_back("Input extracted from ASTRA report; its previous calculated results were not imported.");
         if(document.ignored_after_eof) job.warnings.emplace_back(ethermo::dos_eof_tail_warning);
         const std::string encoding=document.encoding;
@@ -566,8 +569,7 @@ void calculate_state(HWND window) {
             state_thread=std::thread([work,job=std::move(job),opts=std::move(opts),dos,encoding,
                                      report_index=document.report_input_index,report_count=document.report_input_count]() mutable {
                 try {
-                    if (opts.candidates.empty() || job.astra_overlay_database)
-                        ethermo::apply_local_astra_catalog(job, ethermo::local_astra_catalog_path());
+                    ethermo::prepare_dos_products(job,opts.candidates);
                     auto result=ethermo::execute_dos(job,opts,ethermo::nasa_species(),{ethermo::solve,ethermo::solve_hp},work->cancel);
                     if(dos) result.encoding=encoding;
                     result.report_input_index=report_index;

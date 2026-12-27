@@ -65,7 +65,7 @@ struct ThroatTrace {
 static_assert(sizeof(ThroatTrace) <= 192*1024, "Throat trace exceeds its per-point limit");
 // Caller owns trace; it is reset at start and remains valid after exceptions.
 // This evaluator is trusted to enforce the physical solver's own invariants.
-NozzleThroatResult solve_nozzle_throat_strict(const NozzleRequest&,const std::function<NozzleResult(double)>&,ThroatTrace&);
+NozzleThroatResult solve_nozzle_throat_strict(const NozzleRequest&,const std::function<NozzleResult(double)>&,ThroatTrace&,bool condensation=false);
 // Test seam: the callback must execute the trusted nozzle solver; an arbitrary
 // callback cannot establish equilibrium, KKT, EOS or physical phase stability.
 NozzleThroatResult solve_nozzle_throat_with_evaluator(const NozzleRequest&,const std::function<NozzleResult(double)>&,bool condensation=false);

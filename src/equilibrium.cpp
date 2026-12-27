@@ -1097,14 +1097,14 @@ std::optional<PairedPhase> paired_phase(const Model& model,const ElementVector& 
         !feed[*element_index("O")] || !exchange_halogen(feed)))return std::nullopt;
     const auto& active=model.active_elements;
     const auto project=[&](size_t row,double target,double scale,auto difference)->std::optional<PairedPhase> {
-        if(one_sided && target!=0)return std::nullopt;
+        if(mode==PairMode::one_sided && target!=0)return std::nullopt;
         // Use the ordinary projections only near stoichiometry. For a
         // prescribed compound we know which terms cancel in the vapor.
         const bool binary_excess=target!=0 && active.size()==2 && model.solids.size()==1 && !model.req.volume_m3;
         // In the mixed-gas retry, even a small prescribed amount
         // changes the free feed ratio. Keep this excess in the gas
         // equation when the salt itself cancels from the balance.
-        const double threshold=fixed_vapor ? 1e-3 :
+        const double threshold=fixed_vapor && !boundary ? 1e-3 :
             binary_excess ? 1e-8 : 8*std::numeric_limits<double>::epsilon();
         if(!molecule && std::abs(target)>threshold*scale)return std::nullopt;
         PairedPhase result{row,target,{},{}};
@@ -1134,6 +1134,34 @@ std::optional<PairedPhase> paired_phase(const Model& model,const ElementVector& 
             }
         }
         if(boundary && positive==negative)return std::nullopt;
+        if(boundary && target!=0) {
+            // The signed target contributes the opposite sign above.
+            // If all coefficients are zero or point the wrong way, no
+            // nonnegative combination can satisfy this elemental balance.
+            Species unit{};
+            unit.atoms[active[row]]=1;
+            const double weight=difference(unit);
+            if(weight==0)return std::nullopt;
+            const double excess=target/weight;
+            if(!std::isfinite(excess) || excess==0)return std::nullopt;
+            std::ostringstream error;
+            error.imbue(std::locale::classic());
+            error<<"Баланс элементов невозможен. "
+                 <<(excess>0 ? "Избыток " : "Недостаток ")<<element_symbols[active[row]]
+                 <<" относительно ";
+            bool first=true;
+            for(std::size_t k=0;k<active.size();++k)if(k!=row) {
+                unit.atoms={};
+                unit.atoms[active[k]]=1;
+                if(difference(unit)==0)continue;
+                if(!first)error<<" и ";
+                error<<element_symbols[active[k]];
+                first=false;
+            }
+            error<<" после пересчёта состава составляет "<<std::setprecision(8)<<std::abs(excess)
+                 <<" моль. Доступные вещества не могут компенсировать эту разность.";
+            throw std::runtime_error(error.str());
+        }
         return result;
     };
     const auto project_binary=[&](const BinaryPhase& positions)->std::optional<PairedPhase> {
@@ -1437,7 +1465,8 @@ void center_salt_seed(const Model& model,const HalideExchange& exchange,Vector& 
 // per element and as many electrons as positive charges. A second
 // pass can use neutral clusters when no free atom remains (e.g. Bi2).
 // All candidates remain in the subsequent equilibrium solve.
-std::optional<Vector> atomic_ion_seed(const Model& model,bool clusters=false) {
+enum class AtomicSeed { atoms, clusters, limit_carriers };
+std::optional<Vector> atomic_ion_seed(const Model& model,AtomicSeed mode=AtomicSeed::atoms) {
     const auto& active=model.active_elements;
     const auto count=model.gases.size();
     size_t electron=count;
@@ -1450,7 +1479,7 @@ std::optional<Vector> atomic_ion_seed(const Model& model,bool clusters=false) {
         for(size_t j=0;j<active.size();++j) {
             const auto e=active[j];
             const double size=gas.atoms[e];
-            if(size!=1 && !(clusters && !gas.charge && size>1))continue;
+            if(size!=1 && !(mode==AtomicSeed::clusters && !gas.charge && size>1))continue;
             ElementVector pure{};
             pure[e]=size;
             if(gas.atoms!=pure)continue;
@@ -1475,7 +1504,7 @@ std::optional<Vector> atomic_ion_seed(const Model& model,bool clusters=false) {
     const double factor=model.req.volume_m3
         ? std::log(gas_constant)+std::log(model.req.temperature_K)-std::log(*model.req.volume_m3)-std::log(standard_pressure)
         : std::log(model.req.pressure_Pa)-std::log(standard_pressure)-std::log(total);
-    const double charge=-(model.gas_g[electron]+factor+std::log(ne));
+    double charge=-(model.gas_g[electron]+factor+std::log(ne));
     Vector potentials;
     for(size_t j=0;j<active.size();++j) {
         const auto i=atoms[j];
@@ -1483,6 +1512,46 @@ std::optional<Vector> atomic_ion_seed(const Model& model,bool clusters=false) {
         const double size=model.gases[i]->atoms[e];
         potentials.push_back((model.gas_g[i]+factor+std::log(model.req.element_moles[e]/size)-
                               model.gases[i]->charge*charge)/size);
+    }
+    // A fixed atom can force a cation into the gas. At its electron
+    // potential, a neutral cluster or an anion can displace the neutral
+    // atom of another element. Bound each by its free atom inventory.
+    if(mode==AtomicSeed::limit_carriers) {
+        bool limited=false;
+        const auto carriers=[&](int sign,const auto& visit) {
+            for(size_t i=0;i<count;++i) {
+                checkpoint(model.req.budget);
+                const auto& gas=*model.gases[i];
+                if(gas.charge!=sign)continue;
+                for(size_t j=0;j<active.size();++j) {
+                    const double size=gas.atoms[active[j]];
+                    if(size>0 && !model.gases[atoms[j]]->charge && i!=atoms[j])
+                        visit(i,j,size,model.req.element_moles[active[j]]);
+                }
+            }
+        };
+        const auto bound=[&](size_t i,size_t j,double size,double available) {
+            const double upper=(model.gas_g[i]+factor+std::log(available)-std::log(size)-
+                                model.gases[i]->charge*charge)/size;
+            if(upper<potentials[j]) { potentials[j]=upper;limited=true; }
+        };
+        carriers(0,bound);
+        // Where anions could outnumber the estimated cations, keep the
+        // neutral carrier and limit the anion by the available charge.
+        // Set the common electron potential before bounding any anions.
+        double adjusted=charge;
+        carriers(-1,[&](size_t i,size_t j,double size,double available) {
+            if(available/size>ne)
+                adjusted=std::max(adjusted,size*potentials[j]-model.gas_g[i]-factor-std::log(ne));
+        });
+        if(adjusted>charge) {
+            for(size_t j=0;j<active.size();++j)
+                if(model.gases[atoms[j]]->charge)potentials[j]-=adjusted-charge;
+            charge=adjusted;
+            limited=true;
+        }
+        carriers(-1,bound);
+        if(!limited)return std::nullopt;
     }
     potentials.push_back(std::log(ng));
     potentials.push_back(charge);
@@ -2802,6 +2871,11 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
     std::vector<size_t> saturated_salts;
     std::optional<double> third_amount;
     bool unsaturated_seed=false;
+    // With only one free element, a dilute fixed carrier can make the
+    // saturated pressure equation insensitive to the amount of gas.
+    // Retry from the vapor only after the primary phase solve fails.
+    const bool unary_vapor=retry==Retry::mixed_carrier && !req.volume_m3 && m==1 &&
+        model.solids.size()==1 && can_try_gas_only && !shared_fixed_atoms && fixed_gas_moles>0;
     if(retry==Retry::fixed_neutral || retry==Retry::atomic_ion || mixed_carrier) {
         // A neutral gas FIX or DEL can leave an element carried solely by
         // cations (including clusters) and a possible condensate.
@@ -2816,9 +2890,9 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
             if(!fixed_gas_moles && !excluded_vapor && !compound_balance && !binary_vapor)
                 throw TPNumericalError("No fixed vapor or molecular balance");
             auto seed=retry==Retry::atomic_ion ? atomic_ion_seed(model) :
-                bounded_gas_seed(model,GasSeed::mixed_carrier);
+                bounded_gas_seed(model,unary_vapor ? GasSeed::standard : GasSeed::mixed_carrier);
             if(!seed && mixed_carrier && req.ionized)
-                seed=atomic_ion_seed(model,true);
+                seed=atomic_ion_seed(model,AtomicSeed::clusters);
             if(!seed)throw TPNumericalError("No compatible gas carrier after FIX or DEL");
             x=std::move(*seed);
             unsaturated_seed=true;
@@ -2894,6 +2968,17 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
     if(m==1 && !req.ionized && model.solids.empty() && model.gases.size()>1 && fixed.empty()) {
         if(auto bounded=bounded_gas_seed(model))x=std::move(*bounded);
     }
+    // This bound applies only to independent single-element vapors.
+    // Recheck every condensed phase for stability after the gas solve.
+    if(retry==Retry::none && req.ionized && m>=2 && singly_charged && fixed_gas_moles>0 &&
+       !fixed_positive_charge && !fixed_negative_charge &&
+       std::all_of(model.gases.begin(),model.gases.end(),unary) &&
+       std::all_of(model.solids.begin(),model.solids.end(),unary)) {
+        if(auto seed=atomic_ion_seed(model,AtomicSeed::limit_carriers)) {
+            x=std::move(*seed);
+            unsaturated_seed=true;
+        }
+    }
     const Vector initial_gas_guess = x;
     const bool single_gas_trace=m==1 && req.allow_negligible_traces && model.solids.empty();
     const bool free_ions=req.ionized && (single_gas_trace || (m>=2 && (model.solids.empty() || retry_vapor)) || carbon_phase) &&
@@ -2966,6 +3051,15 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
         x.push_back(0.1);
     } else if (model.solids.size() == 1 && !gas_first && !unsaturated_seed) {
         phases.push_back(0);
+        // A mixed carrier such as CN prevents the single-element vapor
+        // bound below. Start the active carbon trial at saturation and
+        // limit the other free gas by its remaining inventory after FIX.
+        // Leave the original gas-only restart and phase tests unchanged.
+        if(retry==Retry::none && !req.ionized && !req.volume_m3 && fixed_gas_moles>0 &&
+           m==2 && can_try_gas_only && model.solids.front()->atoms==pure_carbon &&
+           std::any_of(model.gases.begin(),model.gases.end(),[&](const auto* gas){return !unary(gas);})) {
+            if(auto seed=bounded_gas_seed(model,GasSeed::saturated_carbon))x=std::move(*seed);
+        }
         x.push_back(0.1);
         // The pure-phase saturation bound also applies to the free vapor
         // after subtracting a fixed amount from the element inventory.
@@ -3002,7 +3096,7 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
             if(req.ionized)x.back()-=.5*evaluate(model,{},x).residual.back();
         } else if(auto seed=bounded_gas_seed(model,GasSeed::mixed_carrier))x=std::move(*seed);
         else if(req.ionized) {
-            if(auto ions=atomic_ion_seed(model,true))x=std::move(*ions);
+            if(auto ions=atomic_ion_seed(model,AtomicSeed::clusters))x=std::move(*ions);
         }
     } else if(retry==Retry::phase_seed || balance_phases) {
         const auto mode=common_halogen && req.ionized && balance_phases ? detail::SeedMode::complete_basis :
@@ -3594,7 +3688,12 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
         }
         centered_residual.reset();
         if(balances && balances->exchange(add,phases,x,phase_start))continue;
-        if(fixed_pair && pair && !req.volume_m3 && phases.empty() && pair->solid_difference[add]==0) {
+        if(unary_vapor) {
+            // At saturation the free gas can be many orders of magnitude
+            // smaller than the feed. Bound the seed by the free inventory.
+            x[m]=std::log(std::min(model.scale,fixed_gas_moles));
+            x.push_back(maximum_condensate(add)/model.scale);
+        } else if(fixed_pair && pair && !req.volume_m3 && phases.empty() && pair->solid_difference[add]==0) {
             // At saturation the gas can shrink by many orders of
             // magnitude. Start from the excess or, for exact ratios,
             // the prescribed vapor. Retain all gases in the solve.
@@ -3708,6 +3807,7 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
         const double n = it == phases.end() ? 0.0 : model.scale*x[phase_start+static_cast<size_t>(it-phases.begin())];
         result.amounts.push_back({model.solids[i]->name, true, n});
         const double r = solid_residual(model, i, x);
+        if(it==phases.end())result.amounts.back().inactive_phase_margin_rt=r;
         result.max_kkt_residual = std::max(result.max_kkt_residual,
             it == phases.end() ? std::max(0.0, -r) : std::abs(r));
     }

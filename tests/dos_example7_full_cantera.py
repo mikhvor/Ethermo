@@ -1,6 +1,6 @@
 """Independent EXAMPLE7 check with Cantera/VCS and SciPy.
 
-Usage: py -3.12 tests/dos_example7_full_cantera.py <ethermo.exe>
+Usage: py -3.12 tests/dos_example7_full_cantera.py <ethermo.exe> [--noion]
 For reference development only: --reference-fixture <existing JSON>.
 Same NASA/SGTE data are used; this does not validate nature or DOS ASTRA.
 The product candidate list is taken from Ethermo, so its completeness is not tested.
@@ -14,19 +14,23 @@ from scipy.optimize import brentq, minimize_scalar
 
 root = Path(__file__).resolve().parents[1]
 source = '<NoSol>P=4.5,I=-798.27,PA=KP,.03,(100%H23.874N14.925O24.48Cl1.277Al7.412C10.821);'
+neutral = len(sys.argv) == 3 and sys.argv[2] == '--noion'
+if neutral:
+    source = source.replace('<NoSol>', '<NoSol<Noion>')
 fixture_mode = len(sys.argv) == 3 and sys.argv[1] == '--reference-fixture'
 if fixture_mode:
     doc = json.loads(Path(sys.argv[2]).read_text(encoding='utf-8'))
-elif len(sys.argv) == 2:
+elif len(sys.argv) == 2 or neutral:
     exe = Path(sys.argv[1]).resolve()
     with tempfile.TemporaryDirectory() as td:
         path = Path(td)/'case.txt'
         path.write_text(source, encoding='utf-8')
         process = subprocess.run([str(exe), '--dos-file', str(path)], capture_output=True,
                                  encoding='utf-8', timeout=200)
-    assert process.returncode == 0, (process.returncode, process.stderr, process.stdout)
+    assert process.returncode == (3 if neutral else 0), (process.returncode, process.stderr, process.stdout[:512])
     doc = json.loads(process.stdout)
-    assert doc['status'] == 'complete', doc
+    assert doc['status'] == ('partial' if neutral else 'complete'), doc['status']
+    assert doc['input']['ionized'] != neutral
 else:
     raise SystemExit(__doc__)
 point=doc['points'][0]
@@ -170,7 +174,10 @@ def check_state(actual, expected_t, p, reference, pressure_rtol=1e-12):
     for actual_or_reference in (actual_amounts,amounts):
         near(sum(actual_or_reference[n]*species[n].charge for n in names),0,atol=1e-8)
         assert actual_or_reference['Al2O3(L)']>0
-        assert actual_or_reference['e-']>0
+        if neutral:
+            assert 'e-' not in actual_or_reference
+        else:
+            assert actual_or_reference['e-']>0
     assert actual['max_kkt_residual']<=1e-8
     for name in names:
         near(actual_amounts[name],amounts[name],5e-4,2e-7)

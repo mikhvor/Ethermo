@@ -69,6 +69,8 @@ Species astra_inverse_species(const std::vector<Species>& records, const AstraSp
 void locate_astra_intervals(const std::vector<Species>& records, double temperature_K,
                            std::vector<AstraSpeciesRows>& groups, const std::function<void()>& checkpoint);
 void validate_astra_properties(const Species& row, double temperature_K);
+std::string astra_interval_gap_message(const std::string& source, const std::vector<Species>& records,
+                                       const AstraSpeciesRows& group, double temperature_K);
 std::vector<AstraSpeciesRows> select_astra_records(const std::vector<Species>& records,
         double temperature_K, bool overlay, const std::function<void()>& checkpoint = {},
         const ElementVector* input_elements = nullptr);

@@ -23,7 +23,7 @@ with tempfile.TemporaryDirectory() as td:
                           encoding='utf-8', timeout=60)
 assert proc.returncode == 3, (proc.returncode, proc.stderr, proc.stdout)
 doc = json.loads(proc.stdout)
-assert doc['status'] == 'partial' and doc['points'][0]['status'] == 'error'
+assert doc['status'] == 'partial' and doc['points'][0]['status'] == 'partial' and 'error' not in doc['points'][0]
 search = doc['points'][0]['shock_segment_search']
 assert not search['complete'] and search['interrupted']
 # The intermediate pressure scans now finish. The pinned electron
@@ -38,6 +38,8 @@ assert len(search['segments']) == 5
 segments = [s for s in search['segments'] if s.get('result')]
 assert len(segments) == 1, segments
 segment = segments[0]
+assert doc['points'][0]['result'] == segment['result']
+assert doc['points'][0]['shock_velocity'] == segment['shock_velocity']
 names = ['N','N+','N-','N2','N2+','N2-','NO','NO+','O','O+','O-','O2','O2+','e-']
 unavailable = {'N2O','N2O+','N2O3','N2O4','N2O5','NO2','NO2-','NO3','NO3-','O2-','O3'}
 assert set(segment['candidates']) == set(names) and len(segment['candidates']) == len(names)

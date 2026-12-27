@@ -95,7 +95,7 @@ IdealTPResult local_tp(const IdealTPRequest& q,bool ionized,const std::vector<Sp
     }
 }
 }
-static void preflight(const PSRequest& request,const std::vector<Species>& data,std::set<double>* graphite_joins) {
+static void preflight(const PSRequest& request,const std::vector<Species>& data,std::set<double>* path_joins,bool check_alkali_dimers=false) {
     auto check=[&]{if(request.budget)request.budget->checkpoint();};
     check();
     if(!std::isfinite(request.pressure_Pa)||request.pressure_Pa<=0 ||
@@ -129,13 +129,14 @@ static void preflight(const PSRequest& request,const std::vector<Species>& data,
             if(request.ionized)validate_ion_mx_species_range(s,low,high);
             else validate_mx_ps_species_range(s,low,high);
         };
-        // Only the original NASA graphite fits may defer the 600 K join
-        // to the mixture check on the actual numeric PA expansion path.
-        if(graphite_joins && &data==&nasa_species() && name=="C(gr)" &&
-           request.minimum_K<600 && request.maximum_K>=600) {
-            validate(request.minimum_K,std::nextafter(600.,0.));
-            validate(600.,request.maximum_K);
-            graphite_joins->insert(600.);
+        // Defer only these original NASA joins to the mixture check.
+        // The alkali dimer exceptions require a segmented equilibrium path.
+        const double edge=name=="C(gr)" ? 600. : check_alkali_dimers && (name=="Na2" || name=="K2") ? 1000. : 0.;
+        if(path_joins && &data==&nasa_species() &&
+           request.minimum_K<edge && request.maximum_K>=edge) {
+            validate(request.minimum_K,std::nextafter(edge,0.));
+            validate(edge,request.maximum_K);
+            path_joins->insert(edge);
         } else validate(request.minimum_K,request.maximum_K);
         check();
     }
@@ -155,14 +156,14 @@ static void preflight(const PSRequest& request,const std::vector<Species>& data,
             check();
             if(!(boundary>request.minimum_K && boundary<request.maximum_K) || verified_nosol_join(s,boundary,request.budget))continue;
             // Both sides must be covered even for the deferred 600 K check.
-            if(graphite_joins && s.name=="C(gr)" && seen.count(s.name) &&
+            if(path_joins && s.name=="C(gr)" && seen.count(s.name) &&
                s.astra_point_fits.empty() && !s.astra_transition_fits) {
                 const auto* lo=thermo_interval_at(s,std::nextafter(boundary,request.minimum_K));
                 const auto* hi=thermo_interval_at(s,std::nextafter(boundary,request.maximum_K));
                 if(lo && hi && lo->maximum_K==boundary && hi->minimum_K==boundary &&
                    lo->origin==IntervalOrigin::source && hi->origin==IntervalOrigin::source &&
                    thermo_interval_at(s,boundary)==hi) {
-                    graphite_joins->insert(boundary);
+                    path_joins->insert(boundary);
                     continue;
                 }
             }
@@ -177,9 +178,9 @@ static void preflight(const PSRequest& request,const std::vector<Species>& data,
 void preflight_pure_ps(const PSRequest& request,const std::vector<Species>& data) {
     preflight(request,data,nullptr);
 }
-std::vector<double> preflight_pa_path(const PSRequest& request,const std::vector<Species>& data) {
+std::vector<double> preflight_pa_path(const PSRequest& request,const std::vector<Species>& data,bool check_alkali_dimers) {
     std::set<double> joins;
-    preflight(request,data,&joins);
+    preflight(request,data,&joins,check_alkali_dimers);
     return {joins.begin(),joins.end()};
 }
 static PSResult solve_pure_ps_impl(const PSRequest& request,const std::vector<Species>& data,Recovery recovery,bool* alternate_used=nullptr,

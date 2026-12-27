@@ -2,6 +2,9 @@
 #include "ps.hpp"
 #include "pure_ps.hpp"
 namespace ethermo {
+// A verified phase or polynomial boundary on one requested path.
+// This does not cover numerical failures, cancellation or timeouts.
+struct NozzlePhaseLimit final : std::runtime_error { using std::runtime_error::runtime_error; };
 // Gas-only equilibrium expansion for a specified exit pressure. This does not
 // model the throat, frozen flow, delayed crystallization, or condensed volume.
 struct NozzleRequest {
@@ -15,6 +18,9 @@ struct NozzleRequest {
     bool split_nasa_6000{}; // Equilibrium gas nozzle, with a verified join error.
     // Numeric PA with known inlet T. The path still reaches maximum_K.
     std::optional<double> exit_maximum_K;
+    // NoSol Noion P,I only. The caller collects retries across all throat
+    // probes and verifies the path to each selected section before output.
+    bool* nosol_tp_retry{};
 };
 bool nozzle_nasa_6000_join(const Request& chamber,const std::vector<Species>& data,
                           double minimum_K,double maximum_K);

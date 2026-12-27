@@ -22,10 +22,10 @@ struct LocalPSTrace {
 // Validate coverage and phase structure on the complete requested interval.
 // This does not evaluate equilibrium or prove phase stability.
 void preflight_pure_ps(const PSRequest&, const std::vector<Species>&);
-// Numeric PA with known inlet temperature. Check the entire path first and
-// return graphite joins that must be searched separately. The original
-// NASA 600 K join also requires H,S checks in the mixture on crossing.
-std::vector<double> preflight_pa_path(const PSRequest&,const std::vector<Species>&);
+// Check the selected path and return joins for separate evaluation.
+// For the original NASA C(gr) and (when enabled) Na2 and K2 fits the caller
+// must also bound the change of H and S in the equilibrated mixture.
+std::vector<double> preflight_pa_path(const PSRequest&,const std::vector<Species>&,bool check_alkali_dimers=false);
 struct PurePSLocalProbe {
     double temperature_K{};
     bool successful{};
