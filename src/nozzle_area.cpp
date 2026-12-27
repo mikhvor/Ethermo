@@ -31,7 +31,7 @@ NozzleAreaResult calculate(const NozzleRequest& req,const NozzleThroatResult& th
   return NozzleAreaResult{std::move(s),target,actual,residual,bracket,scanned,iterations,std::move(warnings)};
  };
  if(target==1)return finish(throat.state,{pt,pt},0,false,{pt,pt});
- if(target-1<=2e-5)throw std::runtime_error("Area ratio too close to throat for resolved branch");
+ check_nozzle_area_resolution(target);
  const double low=std::log(initial_pressure), high=std::log(pt), limit=std::log(minimum_pressure);
  // Preserve the actual pressure limits through the logarithmic scan.
  const auto pressure=[&](double x) {

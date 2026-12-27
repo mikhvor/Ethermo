@@ -7,14 +7,24 @@ struct NozzleAreaTemperatureLimit final : NozzleTemperatureLimit {
     using NozzleTemperatureLimit::NozzleTemperatureLimit;
 };
 struct NozzleAreaUnreachable final : std::runtime_error { using std::runtime_error::runtime_error; };
+struct NozzleAreaResolutionLimit final : std::runtime_error {
+    NozzleAreaResolutionLimit() : std::runtime_error(
+        "Сечение слишком близко к горлу. Для самого горла укажите KP или 1, для выхода увеличьте отношение.") {}
+};
+// The area ratio is compared after squaring a DOTH input. A unit
+// ratio has already selected the throat in each solver.
+inline void check_nozzle_area_resolution(double area_ratio) {
+    if(area_ratio-1<=2e-5)throw NozzleAreaResolutionLimit();
+}
 struct NozzleAreaGap {
     std::size_t target_index;
     bool temperature_limited;
     std::string cause;
     bool phase_limited{};
+    bool resolution_limited{};
 };
 // A DOS list shares the throat and deadline. Only a missing pressure
-// bracket or a verified temperature or phase limit is local to one target.
+// bracket or a verified temperature, phase or resolution limit is local to one target.
 template<class Targets,class Calculate>
 void solve_nozzle_targets(const Targets& targets,std::vector<NozzleAreaGap>* gaps,Calculate calculate) {
     if(gaps)gaps->clear();
@@ -26,6 +36,9 @@ void solve_nozzle_targets(const Targets& targets,std::vector<NozzleAreaGap>* gap
         } catch(const NozzleAreaUnreachable& error) {
             if(!gaps)throw;
             gaps->push_back({i,false,error.what()});
+        } catch(const NozzleAreaResolutionLimit& error) {
+            if(!gaps)throw;
+            gaps->push_back({i,false,error.what(),false,true});
         } catch(const NozzlePhaseLimit& error) {
             if(!gaps)throw;
             gaps->push_back({i,false,error.what(),true});

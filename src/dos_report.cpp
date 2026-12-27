@@ -1887,7 +1887,7 @@ static void record_area_gaps(DosPoint& point,const DosJob& job,const std::vector
             continue;
         }
         auto& error=point.nozzle_condition_errors[i];
-        if(issue->phase_limited) {
+        if(issue->phase_limited || issue->resolution_limited) {
             error=issue->cause;
             continue;
         }
@@ -1901,7 +1901,7 @@ static void record_area_gaps(DosPoint& point,const DosJob& job,const std::vector
         }
     }
     point.error=kind+". Не все заданные сечения достижимы в пределах поиска.";
-    if(!any)throw std::runtime_error(phase_limit.empty() || gaps.front().phase_limited ? gaps.front().cause : phase_limit+" "+gaps.front().cause);
+    if(!any)throw std::runtime_error(phase_limit.empty() || gaps.front().phase_limited || gaps.front().resolution_limited ? gaps.front().cause : phase_limit+" "+gaps.front().cause);
 }
 
 // A colder solid/liquid transition cannot invalidate an outlet reached

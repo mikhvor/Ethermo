@@ -959,7 +959,7 @@ FrozenTfrCriticalResult solve_nozzle_frozen_tfr_critical(const NozzleRequest& or
    return;
   }
   if(target.value==1){auto c=out.throat;c.requested_area_ratio=1;c.actual_area_ratio=1;c.pressure_bracket_Pa=std::array<double,2>{pt,pt};out.sections.push_back(std::move(c));return;}
-  if(target.value-1<=2e-5)throw std::runtime_error("Tfr area ratio too close to throat");
+  check_nozzle_area_resolution(target.value);
   const double xl=std::log(low_ratio),xh=std::log(pt/p0);
   const auto sample_at=[&](double z) {
    auto s=area_sample(p0*std::exp(z));
@@ -1055,7 +1055,7 @@ FrozenThroatSections solve_nozzle_frozen_throat_sections(const NozzleRequest& or
   }
   const double target=t.value;
   if(target==1) {sections.push_back({{},target,1.0,std::array<double,2>{pt,pt},{}});return;}
-  if(target-1<=2e-5)throw std::runtime_error("Frozen area ratio too close to throat");
+  check_nozzle_area_resolution(target);
   const double high=std::log(pt);
   struct Sample {double x;std::optional<FrozenNozzleResult> state;double f;};
   std::vector<Sample> samples;

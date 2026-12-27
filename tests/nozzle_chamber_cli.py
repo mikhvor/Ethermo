@@ -195,6 +195,27 @@ def check_segmented_chambers(mode):
         assert failed["status"] == "error" and "nozzle" not in failed and "result" not in failed
 
 
+def check_near_throat_ratios():
+    for mode, freeze in (("", ""), ("<Frex", ""), ("<Frex", ",Tfr=1700")):
+        for kind, near in (("FOTH", "1.00001"), ("DOTH", "1.000001")):
+            def solve(values, status):
+                point, = run("V=2,T=2000", f"{kind}={values}{freeze}", mode, status)
+                return point
+
+            reference = solve("1.1", "complete")["nozzle"]["sections"][-1]
+            for values, i in ((f"1.1,{near}", 0), (f"{near},1.1", 1)):
+                point = solve(values, "partial")
+                results = point["nozzle_condition_results"]
+                assert results[i]["status"] == "ok" and results[1-i]["status"] == "error"
+                assert "слишком близко к горлу" in results[1-i]["error"]
+                assert results[i]["section_index"] == (1 if mode else 0)
+                outlet = point["nozzle"]["sections"][results[i]["section_index"]]
+                assert outlet["exit_state"] == reference["exit_state"]
+            for values in ("1", "KP"):
+                assert solve(values, "complete")["nozzle"]["sections"][0]["critical"]
+            assert "слишком близко к горлу" in solve(near, "failed")["error"]
+
+
 def check_frex_gas_bounds():
     # At 2000 K the chamber is gaseous. The Na2 join at 1000 K is
     # below the throat, and Na(L) ends above the chamber at 2300 K.
@@ -549,6 +570,7 @@ def saturation(control, mode="", expected=None, feed="Na", volume=2, t=1000, ion
 with tempfile.TemporaryDirectory() as directory:
     path = Path(directory) / "nozzle.inp"
     check_private_chamber_limits()
+    check_near_throat_ratios()
     check_frex_gas_bounds()
     check_nosol_carbon_grid()
     check_graphite_alkali()
