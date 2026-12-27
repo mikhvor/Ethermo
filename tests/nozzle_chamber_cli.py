@@ -170,21 +170,22 @@ def check_segmented_chambers(mode):
     u = (direct["properties"]["enthalpy_J"] - 2*p) / 1000
     for pair in (f"V=2,U={u:.17g}", f"V=2,S={s:.17g}", f"P={p/1e6:.17g},S={s:.17g}"):
         reference = solve(pair, success, (1000, 2300))
-        point = solve(pair, ("complete", "partial") if mode else "partial")
-        warnings = point["warnings"]
-        assert any("камер" in w and "участ" in w for w in warnings), (pair, mode, warnings)
-        if not mode or any("проверен не полностью" in w for w in warnings):
-            assert point["status"] == "partial"
-        state = point["result"]["tp_result" if pair.startswith("P=") else "tv_result"]
-        assert abs(state["temperature_K"] - 2000) < .001
-        assert math.isclose(state["pressure_Pa"], p, rel_tol=1e-6)
-        sections = point["nozzle"]["sections"]
         baseline = reference["nozzle"]["sections"]
-        assert len(sections) == len(baseline) == 2
-        for section, ref, pa in zip(sections, baseline, (150000, 120000)):
-            assert section["exit_state"]["pressure_Pa"] == pa
-            assert abs(section["exit_state"]["temperature_K"] - ref["exit_state"]["temperature_K"]) < .001
-            assert math.isclose(section["velocity_m_s"], ref["velocity_m_s"], rel_tol=1e-6)
+        for bounds in ((), (1000, 4000)):
+            point = solve(pair, ("complete", "partial") if mode else "partial", bounds)
+            warnings = point["warnings"]
+            assert any("камер" in w and "участ" in w for w in warnings), (pair, mode, warnings)
+            if not mode or any("проверен не полностью" in w for w in warnings):
+                assert point["status"] == "partial"
+            state = point["result"]["tp_result" if pair.startswith("P=") else "tv_result"]
+            assert abs(state["temperature_K"] - 2000) < .001
+            assert math.isclose(state["pressure_Pa"], p, rel_tol=1e-6)
+            sections = point["nozzle"]["sections"]
+            assert len(sections) == len(baseline) == 2
+            for section, ref, pa in zip(sections, baseline, (150000, 120000)):
+                assert section["exit_state"]["pressure_Pa"] == pa
+                assert abs(section["exit_state"]["temperature_K"] - ref["exit_state"]["temperature_K"]) < .001
+                assert math.isclose(section["velocity_m_s"], ref["velocity_m_s"], rel_tol=1e-6)
         # Na2 changes fits at 1000 K even when all species cover the bounds.
         across_join = solve(pair, ("complete", "partial"), (500, 2300))
         joined = across_join["nozzle"]["sections"]
