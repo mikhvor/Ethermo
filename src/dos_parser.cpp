@@ -1575,7 +1575,6 @@ DosJob Parser::parse(const AstraHeader* catalog) {
     std::array<std::optional<std::vector<double>>,10> variables{};
     std::array<std::optional<size_t>,10> first_use{},first_assignment{};
     std::vector<std::pair<size_t,unsigned>> mole_variables;
-    std::vector<size_t> exclusion_positions;
     std::map<std::string,unsigned> mx_component_groups;
     bool elements_used=false, components_used=false, repeated_axis=false;
     bool repeated_component=false, zero_literal_portion=false;
@@ -1883,8 +1882,7 @@ DosJob Parser::parse(const AstraHeader* catalog) {
                     ElementVector atoms{};
                     try { if(!electron)atoms=parse_formula_composition(formula,DosFormulaSyntax::astra); }
                     catch(const std::exception& e){fail(std::string("invalid DEL species: ")+e.what());}
-                    exclusion_positions.push_back(species_start);
-                    j.exclusions.push_back({name,atoms,condensed,charge,electron});
+                    j.exclusions.push_back({name,atoms,condensed,charge,electron,species_start});
                     if(j.exclusions.size()>20)fail("DEL supports at most 20 species");
                     if(peek()!=',')break;
                     const auto save=pos++; ws(); const auto start=pos;
@@ -1998,8 +1996,7 @@ DosJob Parser::parse(const AstraHeader* catalog) {
     // A private gas table can also omit a DEL formula with no known mass.
     const bool optional_gas=shock_gases || nozzle_gases || (nozzle_conditions.empty() &&
                             (ordinary_or_fuel_equilibrium(j) || liquid_equilibrium || !j.mixtures.empty()));
-    for(size_t i=0;i<j.exclusions.size();++i) {
-        const auto& entry=j.exclusions[i];
+    for(const auto& entry:j.exclusions) {
         if(entry.electron)continue;
         auto checked=entry.atoms;
         if(optional_gas && !entry.condensed && (!entry.charge || (!table_header && !j.ionized) || shock_gases)) {
@@ -2013,7 +2010,7 @@ DosJob Parser::parse(const AstraHeader* catalog) {
         const auto start=entry.condensed || entry.charge ? entry.source_name.find('*')+1 : 0;
         try {molar_mass(checked,std::string_view(entry.source_name).substr(start));}
         catch(const std::exception& e) {
-            pos=exclusion_positions[i];
+            pos=entry.source_offset;
             fail(std::string("invalid DEL species: ")+e.what());
         }
     }

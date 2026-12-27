@@ -20,6 +20,24 @@ def parsed(result, expected):
     return json.loads(result.stdout.decode("utf-8"))
 
 
+def check_table_del_order(job):
+    # Noion resolves ions before removing charged rows. DEL output still
+    # follows the first spelling in the job, including repeated DEL clauses.
+    rows = "".join(f"{name},300,6000,40,5,0,0,0,0,0,0;\n" for name in ("Ar", "Ar2", "+1*Ar"))
+    for table, end in (("Inbibl", "ENDEND"), ("Incomp", "ENDEND"), ("Incomp", "END")):
+        head = f"<Noion<{table}>P=.1,T=1000,[Ar]=1,"
+        source = head + "DEL=+1*Ar,Ar9,Ar02,DEL=+1*Ar01,Ar2;\n" + rows + end
+        report = parsed(job(source), 3)
+        assert report["excluded_species"] == [{"input": "+1*Ar", "resolved": "Ar+"},
+                                               {"input": "Ar02", "resolved": "Ar2"}]
+        for omitted in ("Ar9", "+1*Ar01", "Ar2"):
+            assert any(f"DEL={omitted} " in w for w in report["warnings"])
+        control = parsed(job(head + "DEL=Ar2;\n" + rows + end), 3)
+        assert report["points"][0]["result"] == control["points"][0]["result"]
+        text = job(source, "--dos-output")
+        assert text.returncode == 3 and "Исключённые вещества: +1*Ar (Ar+) Ar02 (Ar2)" in text.stdout.decode("utf-8")
+
+
 def check_private_flow_del(job):
     # A private flow table may contain a compatible condensate only if DEL removes it.
     gas = "Ar,300,6000,50,5,0,0,0,0,0,0;\n"
@@ -955,6 +973,7 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     assert any("NoSol" in w and "газовые" in w for w in only_he["warnings"])
     assert job('<Noion<NoSol<Inbibl<Nos>' + conditions + phases).returncode == 2
 
+    check_table_del_order(job)
     check_private_flow_del(job)
 
     # In a private Shock job I fixes the upstream enthalpy, not the

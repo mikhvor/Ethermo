@@ -9036,6 +9036,23 @@ void write_dos_components_json(std::ostream& out, const std::vector<DosComponent
 }
 }
 
+// Merge DEL entries resolved separately (disabled ions or local supplement
+// gases) with ordinary exclusions without changing either calculation list.
+template<class Write>
+static void write_exclusions(const DosResult& r,Write write) {
+    const auto& extra=r.job.supplement_exclusions;
+    auto next=extra.begin();
+    for(std::size_t i=0;i<r.excluded_species.size();++i) {
+        const auto& entry=r.job.exclusions.at(i);
+        while(next!=extra.end() && next->first.source_offset<entry.source_offset) {
+            write(next->first.source_name,next->second);
+            ++next;
+        }
+        write(entry.source_name,r.excluded_species[i]);
+    }
+    for(;next!=extra.end();++next)write(next->first.source_name,next->second);
+}
+
 static std::string constraint_label(const DosResult& r,const std::string& id) {
     const auto group=r.condensed_phases.find(id);
     if(group==r.condensed_phases.end())return id;
@@ -9275,17 +9292,13 @@ std::string dos_json(const DosResult& r) {
     o<<"},\"fixed_species\":[";
     write_fixed(r.fixed_species,false);
     o<<"],\"excluded_species\":[";
-    for(size_t i=0;i<r.excluded_species.size();++i) {
-        if(i)o<<',';
-        write_constraint(r.job.exclusions[i].source_name,r.excluded_species[i],false);
+    bool first_exclusion=true;
+    write_exclusions(r,[&](const std::string& source,const std::string& name){
+        if(!first_exclusion)o<<',';
+        first_exclusion=false;
+        write_constraint(source,name,false);
         o<<'}';
-    }
-    for(size_t i=0;i<r.job.supplement_exclusions.size();++i) {
-        if(i || !r.excluded_species.empty())o<<',';
-        const auto& [entry,name]=r.job.supplement_exclusions[i];
-        write_constraint(entry.source_name,name,false);
-        o<<'}';
-    }
+    });
     o<<"],\"candidates\":[";
     for(size_t i=0;i<r.options.candidates.size();i++){if(i)o<<',';o<<q(r.options.candidates[i]);}
     o<<"],\"warnings\":[";for(size_t i=0;i<r.warnings.size();i++){if(i)o<<',';o<<q(r.warnings[i]);}o<<']';
@@ -9559,10 +9572,9 @@ std::string dos_report(const DosResult& r) {
     } else o<<"см. по точкам";
     if(!r.excluded_species.empty() || !r.job.supplement_exclusions.empty()) {
         o<<"\nИсключённые вещества: ";
-        for(size_t i=0;i<r.excluded_species.size();++i)
-            o<<r.job.exclusions[i].source_name<<" ("<<constraint_label(r,r.excluded_species[i])<<") ";
-        for(const auto& [entry,name]:r.job.supplement_exclusions)
-            o<<entry.source_name<<" ("<<name<<") ";
+        write_exclusions(r,[&](const std::string& source,const std::string& name){
+            o<<source<<" ("<<constraint_label(r,name)<<") ";
+        });
     }
     if(!r.fixed_species.empty()) { o<<"\nФиксированные вещества, моль/кг: "; for(size_t i=0;i<r.fixed_species.size();++i) o<<r.job.fixed_species[i].source_name<<" ("<<constraint_label(r,r.fixed_species[i].first)<<") = "<<report_coordinate(r.fixed_species[i].second)<<" "; }
     const auto energy_unit=technical?"ккал/кг":"кДж/кг";
