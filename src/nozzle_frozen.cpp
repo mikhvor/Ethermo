@@ -339,11 +339,22 @@ void verify_saturated_path(const Request& inlet,NozzleResult& flow,const std::ve
  for(auto i=count;i<flow.warnings.size();++i)options.search->warn(flow.warnings[i]);
 }
 
+// The equilibrium expansion can only cool. An inactive liquid fit
+// (e.g. Na(L) ending at 2300 K) need not extend above the chamber.
+// The frozen pressure search has its own bounds and fit checks.
+void equilibrium_bounds(NozzleRequest& q,const std::vector<Species>& data,FrozenFlowOptions options) {
+ if(options.search)q.minimum_K=std::max(q.minimum_K,options.search->equilibrium_floor_K);
+ if(!(q.maximum_K>q.chamber.temperature_K))return;
+ if(options.condensed || (options.search && &data==&nasa_species() &&
+    std::any_of(q.chamber.candidates.begin(),q.chamber.candidates.end(),
+                [&](const auto& name){return find_species(data,name).condensed;})))
+  q.maximum_K=q.chamber.temperature_K;
+}
+
 // The equilibrium throat and the frozen downstream scan share the
 // caller's deadline. A gap between successful probes is never bridged.
 NozzleThroatResult frozen_throat(NozzleRequest q,const std::vector<Species>& data,FrozenFlowOptions options) {
- if(options.search)q.minimum_K=std::max(q.minimum_K,options.search->equilibrium_floor_K);
- if(options.condensed)q.maximum_K=std::min(q.maximum_K,q.chamber.temperature_K);
+ equilibrium_bounds(q,data,options);
  const auto estimate=[&] {
   if(!options.condensed)return solve_nozzle_throat(q,data);
   auto throat=solve_nozzle_condensed_throat(q,data,options.search);
@@ -367,7 +378,7 @@ NozzleThroatResult frozen_throat(NozzleRequest q,const std::vector<Species>& dat
 // The same equilibrium phase checks apply before freezing in a PA
 // request and while finding an area ratio along the Tfr trajectory.
 NozzleResult before_freezing(NozzleRequest q,const std::vector<Species>& data,FrozenFlowOptions options) {
- if(options.search)q.minimum_K=std::max(q.minimum_K,options.search->equilibrium_floor_K);
+ equilibrium_bounds(q,data,options);
  if(!options.condensed) {
   // A low-temperature equilibrium probe can fail even when the
   // requested gas exit is in the original 1000 K bracket.
@@ -379,7 +390,6 @@ NozzleResult before_freezing(NozzleRequest q,const std::vector<Species>& data,Fr
   }
   return solve_nozzle(q,data);
  }
- q.maximum_K=std::min(q.maximum_K,q.chamber.temperature_K);
  auto result=solve_nozzle_pure_condensed(q,data,options.search);
  // Area searches also call this for discarded pressure probes. Keep
  // path diagnostics on the section so only selected exits report them.

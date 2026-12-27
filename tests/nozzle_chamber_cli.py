@@ -195,6 +195,59 @@ def check_segmented_chambers(mode):
         assert failed["status"] == "error" and "nozzle" not in failed and "result" not in failed
 
 
+def check_frex_gas_bounds():
+    # At 2000 K the chamber is gaseous. The Na2 join at 1000 K is
+    # below the throat, and Na(L) ends above the chamber at 2300 K.
+    def solve(pair, control, bounds=None, expected=("complete", "partial")):
+        args = ("--t-min", str(bounds[0]), "--t-max", str(bounds[1])) if bounds else ()
+        point, = run(pair, control, "<Frex", expected, "(90%Ar),(10%Na)", args)
+        return point
+
+    vt = "V=2,T=2000"
+    inlet = solve(vt, "PA=.15")["result"]
+    pressure = inlet["pressure_Pa"]
+    entropy = inlet["properties"]["entropy_J_per_K"] / 1000
+    energy = (inlet["properties"]["enthalpy_J"] - 2*pressure) / 1000
+    vu, vs = f"V=2,U={energy:.17g}", f"V=2,S={entropy:.17g}"
+    ps = f"P={pressure/1e6:.17g},S={entropy:.17g}"
+    for pair, control, bounds in (
+        (vu, "FOTH=1.1", (500, 4000)),
+        (vs, "DOTH=1.1", (500, 2300)),
+        (ps, "PA=KP,.12", (999, 2300)),
+        (vu, "PA=.15,Tfr=1700", None),
+        (vs, "FOTH=1.1,Tfr=1700", None),
+        (ps, "PA=.12,Tfr=1700", (1000, 2301)),
+        (vt, "DOTH=1.1,Tfr=1700", (500, 4000)),
+    ):
+        baseline = solve(pair, control, (1000, 2300))["nozzle"]["sections"]
+        point = solve(pair, control, bounds)
+        assert not point.get("error"), point
+        sections = point["nozzle"]["sections"]
+        assert len(sections) == len(baseline) > 0
+        if bounds and bounds[0] < 1000:
+            assert point["status"] == "partial"
+            assert any("Na2" in w and "1000" in w for w in point["warnings"])
+        for section, ref in zip(sections, baseline):
+            state = section["exit_state"]
+            assert state["temperature_K"] > 1000
+            assert abs(state["temperature_K"] - ref["exit_state"]["temperature_K"]) < .001
+            assert math.isclose(section["velocity_m_s"], ref["velocity_m_s"], rel_tol=1e-6)
+
+    # Equilibrium stops at the throat. The frozen outlet can be colder
+    # when its separate checks pass, just as in an automatic search.
+    cold = solve(vt, "DOTH=1.5", (500, 2300))["nozzle"]["sections"][-1]
+    reference = solve(vt, "DOTH=1.5")["nozzle"]["sections"][-1]
+    assert 500 < cold["exit_state"]["temperature_K"] < 1000
+    assert abs(cold["exit_state"]["temperature_K"] - reference["exit_state"]["temperature_K"]) < .001
+
+    # A real crossing before freezing and a throat outside the manual
+    # range must still fail, without publishing an unchecked section.
+    failed = solve(vt, "PA=KP,Tfr=900", (500, 2300), "failed")
+    assert "Na2" in failed["error"] and "nozzle" not in failed
+    failed = solve(vt, "FOTH=1.1", (1600, 2300), "failed")
+    assert failed["status"] == "error" and "nozzle" not in failed
+
+
 def check_graphite_alkali():
     # The alkali liquid is inactive here. Its melting point is colder
     # than all three outlets, but the path crosses the dimer's fit join.
@@ -448,6 +501,7 @@ def saturation(control, mode="", expected=None, feed="Na", volume=2, t=1000, ion
 with tempfile.TemporaryDirectory() as directory:
     path = Path(directory) / "nozzle.inp"
     check_private_chamber_limits()
+    check_frex_gas_bounds()
     check_nosol_carbon_grid()
     check_graphite_alkali()
     check_vapor_inlet()

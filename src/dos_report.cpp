@@ -2214,7 +2214,13 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                 const bool split_nasa_6000=!job.frozen_nozzle && !table_nozzle && !condensed_chamber &&
                     nozzle_nasa_6000_join(inlet,data,nozzle_minimum,nozzle_maximum);
                 std::string fit_limit;
-                if(hot_chamber && !table_nozzle && !condensed_chamber && !split_nasa_6000) {
+                // In Frex a manual lower bound can lie beyond a gas fit
+                // jump below the throat. Keep the equilibrium search on the
+                // chamber side. The frozen section has its own fit checks.
+                const bool frozen_gas_path=check_path && !condensed_chamber && !pure_vapor &&
+                    (has_throat || (has_tfr && *job.freeze_temperature_K!=chamber.temperature_K)) &&
+                    opts.temperature_bounds_explicit && nozzle_minimum<chamber.temperature_K;
+                if((hot_chamber && !table_nozzle && !condensed_chamber && !split_nasa_6000) || frozen_gas_path) {
                     // A join below the requested exit cannot invalidate the
                     // continuous, hotter part of the expansion. Restrict
                     // the check to the gases selected for this chamber.
@@ -2224,8 +2230,10 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                         const auto& row=find_species(data,name);
                         if(!row.condensed)gases.push_back(row);
                     }
-                    nozzle_minimum=overlay_nozzle_floor(gases,free_elements,inlet.fixed_species,{},nozzle_minimum,nozzle_maximum,
+                    nozzle_minimum=overlay_nozzle_floor(gases,free_elements,inlet.fixed_species,{},nozzle_minimum,
+                                                        std::min(nozzle_maximum,chamber.temperature_K),
                                                         active_budget,search,fit_limit);
+                    if(frozen_gas_path && search.equilibrium_floor_K)point.partial_nozzle=true;
                 } else if(overlay_path && nozzle_minimum<nozzle_maximum) {
                     nozzle_minimum=overlay_nozzle_floor(data,free_elements,inlet.fixed_species,result.excluded_species,
                                                         nozzle_minimum,nozzle_maximum,active_budget,search,fit_limit);
