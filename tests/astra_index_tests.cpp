@@ -1639,6 +1639,31 @@ void check_incomp_tables(const std::filesystem::path& path={}) {
           warm.nozzle_condition_errors.at(0).find("Ar(c)")!=std::string::npos &&
           std::abs(warm.nozzle_sections.at(0).state.exit.tp_result.temperature_K-1972.278)<.01,
           "gas-only path passed through an unsampled interval of condensation");
+    // The lower fit now covers the 1876 K sample. The upper fit needs
+    // the table-edge probes as well as the regular log-pressure grid.
+    const std::string split=pocket.substr(0,pocket.find("K*Ar,"))+
+        "K*Ar,300,1880,42.58,5,0,0,0,0,0,9500;\n"
+        "K*Ar,1880,6000,42.58098282226171,5,0,0,0,0,0,9500;\nEND";
+    const auto adjacent=run("<Noion<Incomp>P=.2,T=2000,PA=.04,.18"+split);
+    const auto& edge=adjacent.points.at(0);
+    check(adjacent.status=="partial" && edge.nozzle_sections.size()==1 &&
+          !edge.nozzle_section_indices.at(0) && edge.nozzle_section_indices.at(1)==0 &&
+          edge.nozzle_condition_errors.at(0).find("Ar(c)")!=std::string::npos,
+          "condensation near an Incomp fit boundary was missed");
+    // At a sample on the colder path the inactive phase residual is
+    // inside the stability tolerance. This is not a confirmed condensate.
+    const std::string uncertain=pocket.substr(0,pocket.find("K*Ar,"))+
+        "K*Ar,300,6000,42.624180502526286,5,0,0,0,0,0,9582.52698825532;\nEND";
+    for(bool reverse:{false,true}) {
+        const auto mixed=run(std::string("<Noion<Incomp>P=.2,T=2000,")+
+                             (reverse?"PA=.18,.04":"PA=.04,.18")+uncertain);
+        const auto& point=mixed.points.at(0);
+        const auto cold=reverse?1:0;
+        check(mixed.status=="partial" && point.nozzle_sections.size()==1 &&
+              !point.nozzle_section_indices.at(cold) && point.nozzle_section_indices.at(1-cold)==0 &&
+              point.nozzle_condition_errors.at(cold).find("stability is numerically indeterminate")!=std::string::npos,
+              "an indeterminate phase must block just the affected Incomp path");
+    }
     const auto blocked=overlay_path("FOTH=1.01,2",-30000);
     check(blocked.points.at(0).nozzle_sections.empty() &&
           blocked.points.at(0).error.find("Ar(c)")!=std::string::npos,

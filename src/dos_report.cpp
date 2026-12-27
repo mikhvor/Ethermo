@@ -2223,6 +2223,19 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                     }),names.end());
                     search.mode_label="Сопло Incomp END";
                 }
+                // A failed stability check is local to this path. Keep both
+                // the original cause and the other requested sections.
+                const auto verify_overlay_path=[&](FrozenSearch& scan,const NozzleRequest& request,
+                                                   const NozzleResult& state,bool throat) {
+                    try {
+                        scan.check_gas_path(request,state,data,select_interval,false,throat);
+                    } catch(const FrozenPathCondensate& e) {
+                        throw NozzlePhaseLimit(e.what());
+                    } catch(const TPPhaseSearchError& e) {
+                        if(e.kind!=TPPhaseSearchError::Kind::condensed_stability)throw;
+                        throw NozzlePhaseLimit(std::string("Сопло Incomp END. Устойчивость фаз на пути к сечению не подтверждена. ")+e.what());
+                    }
+                };
                 const bool split_nasa_6000=!job.frozen_nozzle && !table_nozzle && !condensed_chamber &&
                     nozzle_nasa_6000_join(inlet,data,nozzle_minimum,nozzle_maximum);
                 std::string fit_limit;
@@ -2583,11 +2596,7 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                         try {
                             NozzleAreaPathCheck verify;
                             if(check_overlay)verify=[&](const NozzleResult& state,bool throat) {
-                                try {
-                                    path.check_gas_path(request,state,data,select_interval,false,throat);
-                                } catch(const FrozenPathCondensate& e) {
-                                    throw NozzlePhaseLimit(e.what());
-                                }
+                                verify_overlay_path(path,request,state,throat);
                             };
                             return solve_nozzle_areas(request,ratios,data,&gaps,condensed_areas?&path:nullptr,verify);
                         } catch(const NozzleThroatScanMiss& error) {
@@ -2839,8 +2848,8 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                         const auto& state=sections.back().state;
                         NozzleRequest path{inlet,0,pa_minimum,nozzle_maximum,1.,active_budget};
                         try {
-                            search.check_gas_path(path,state,data,select_interval,false,!pressure);
-                        } catch(const FrozenPathCondensate& e) {
+                            verify_overlay_path(search,path,state,!pressure);
+                        } catch(const NozzlePhaseLimit& e) {
                             if(nozzle_conditions.size()==1)throw;
                             sections.pop_back();
                             record_pa_gap(point,requested_pressures,e.what());
